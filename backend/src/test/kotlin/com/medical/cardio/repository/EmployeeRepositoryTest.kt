@@ -1,6 +1,7 @@
 package com.medical.cardio.repository
 
 import com.medical.cardio.entity.EmployeeEntity
+import com.medical.cardio.entity.EmployeePermission
 import com.medical.cardio.entity.Role
 import com.medical.cardio.support.PostgresTestContainer
 import org.flywaydb.core.Flyway
@@ -16,7 +17,7 @@ import kotlin.test.assertTrue
 
 class EmployeeRepositoryTest {
     @Test
-    fun `save persists an employee and findByLogin finds the saved account`() {
+    fun `repository saves employees and reads their assigned permissions`() {
         PostgresTestContainer().use { postgres ->
             Flyway.configure()
                 .dataSource(postgres.dataSource)
@@ -56,7 +57,31 @@ class EmployeeRepositoryTest {
                             assertEquals("Test Employee", found.displayName)
                             assertEquals(Role.SUPER_ADMIN, found.role)
                             assertEquals(createdAt, found.createdAt)
+                            assertTrue(found.permissions.isEmpty())
                             assertNull(repository.findByLogin("missing@example.invalid"))
+
+                            val doctorLogin = "permissions@example.invalid"
+                            val initialPermissions = setOf(EmployeePermission.VIEW_MODELS, EmployeePermission.RETRAIN_MODELS)
+                            repository.saveAndFlush(
+                                EmployeeEntity(
+                                    displayName = "Test Doctor",
+                                    login = doctorLogin,
+                                    passwordHash = "unused-test-hash",
+                                    permissions = initialPermissions.toMutableSet(),
+                                ),
+                            )
+                            session.clear()
+
+                            val doctor = assertNotNull(repository.findByLogin(doctorLogin))
+                            assertEquals(initialPermissions, doctor.permissions)
+
+                            doctor.permissions.clear()
+                            doctor.permissions.add(EmployeePermission.VIEW_PATIENTS)
+                            session.flush()
+                            session.clear()
+
+                            val updated = assertNotNull(repository.findByLogin(doctorLogin))
+                            assertEquals(setOf(EmployeePermission.VIEW_PATIENTS), updated.permissions)
                         }
                     }
             } finally {
