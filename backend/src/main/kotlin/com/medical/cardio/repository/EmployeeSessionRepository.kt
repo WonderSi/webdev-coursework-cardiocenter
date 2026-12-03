@@ -1,5 +1,6 @@
 package com.medical.cardio.repository
 
+import com.medical.cardio.entity.EmployeeEntity
 import com.medical.cardio.entity.EmployeeSessionEntity
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Modifying
@@ -10,6 +11,20 @@ import java.util.UUID
 
 interface EmployeeSessionRepository : JpaRepository<EmployeeSessionEntity, UUID> {
     fun findByRefreshTokenHash(refreshTokenHash: String): EmployeeSessionEntity?
+
+    @Query(
+        """
+        SELECT employee FROM EmployeeSessionEntity session JOIN session.employee employee
+        WHERE session.id = :sessionId AND employee.login = :login
+            AND session.revokedAt IS NULL AND session.expiresAt > :checkedAt
+            AND employee.isBlocked = false
+        """,
+    )
+    fun findActiveEmployee(
+        @Param("sessionId") sessionId: UUID,
+        @Param("login") login: String,
+        @Param("checkedAt") checkedAt: Instant,
+    ): EmployeeEntity?
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(

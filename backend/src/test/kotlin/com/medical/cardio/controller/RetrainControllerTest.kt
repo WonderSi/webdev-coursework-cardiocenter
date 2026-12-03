@@ -36,10 +36,10 @@ import reactor.core.publisher.Mono
 
 @WebMvcTest(RetrainController::class)
 @Import(RetrainService::class, SecurityConfig::class, JwtAuthFilter::class, ProblemResponseWriter::class)
-@WithMockUser(authorities = ["ROLE_DOCTOR", "SECTION_MODEL_TRAINING", "SECTION_RETRAIN"])
+@WithMockUser(authorities = ["ROLE_DOCTOR", "VIEW_MODELS", "RETRAIN_MODELS"])
 class RetrainControllerTest {
     @Test
-    @WithMockUser(authorities = ["ROLE_DOCTOR", "SECTION_MODEL_TRAINING"])
+    @WithMockUser(authorities = ["ROLE_DOCTOR", "VIEW_MODELS"])
     fun `model metrics permission does not permit retraining`() {
         mvc.post("/api/admin/retrain").andExpect { status { isForbidden() } }
         verify(mlClient, never()).retrain(any())

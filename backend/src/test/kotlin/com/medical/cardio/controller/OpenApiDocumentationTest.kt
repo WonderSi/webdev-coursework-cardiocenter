@@ -120,7 +120,7 @@ class OpenApiDocumentationTest {
         val login = paths.path("/api/auth/login").path("post")
         assertTrue(login.path("description").asText().contains("refresh_token"))
         val loginResponse = document.at("/components/schemas/LoginResponse/properties")
-        assertEquals(setOf("email", "role", "allowedSections"), loginResponse.fieldNames().asSequence().toSet())
+        assertEquals(setOf("email", "role", "permissions"), loginResponse.fieldNames().asSequence().toSet())
         assertEquals("binary", paths.path("/api/admin/upload/template").path("get")
             .at("/responses/200/content/application~1octet-stream/schema/format").asText())
     }

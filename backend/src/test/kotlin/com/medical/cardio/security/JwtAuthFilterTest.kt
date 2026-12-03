@@ -17,8 +17,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.http.MediaType
-import org.springframework.security.core.userdetails.UsernameNotFoundException
 import org.hamcrest.Matchers
+import java.util.UUID
 
 
 @WebMvcTest(AuthController::class)
@@ -27,8 +27,9 @@ class JwtAuthFilterTest {
 
     @Test
     fun `authentication infrastructure failure returns safe internal problem`() {
-        given(jwtService.extractUsername("valid.token")).willReturn("doctor@example.com")
-        given(adminUserDetailsService.loadUserByUsername("doctor@example.com"))
+        val accessSession = JwtService.AccessSession("doctor@example.com", UUID.randomUUID())
+        given(jwtService.extractAccessSession("valid.token")).willReturn(accessSession)
+        given(adminUserDetailsService.loadUserForSession(accessSession.login, accessSession.sessionId))
             .willThrow(IllegalStateException("jdbc:postgresql://internal-db/private"))
 
         mockMvc.get("/api/auth/me") {
@@ -68,7 +69,7 @@ class JwtAuthFilterTest {
 
     @Test
     fun `invalid JWT cookie returns 401 with error body`() {
-        given(jwtService.extractUsername("bad.token.here"))
+        given(jwtService.extractAccessSession("bad.token.here"))
             .willThrow(InvalidTokenException("bad token"))
 
         mockMvc.get("/api/auth/me") {
@@ -90,7 +91,7 @@ class JwtAuthFilterTest {
 
     @Test
     fun `malformed JWT cookie returns 401 with error body`() {
-        given(jwtService.extractUsername("notajwtatall"))
+        given(jwtService.extractAccessSession("notajwtatall"))
             .willThrow(InvalidTokenException("malformed token"))
 
         mockMvc.get("/api/auth/me") {
@@ -130,7 +131,7 @@ class JwtAuthFilterTest {
 
     @Test
     fun `expired JWT cookie returns problem details`() {
-        given(jwtService.extractUsername("expired.token"))
+        given(jwtService.extractAccessSession("expired.token"))
             .willThrow(TokenExpiredException("Internal expiration details"))
 
         mockMvc.get("/api/auth/me") {
@@ -154,19 +155,19 @@ class JwtAuthFilterTest {
     }
 
     @Test
-    fun `JWT for missing user returns invalid token problem details`() {
-        given(jwtService.extractUsername("missing-user.token"))
-            .willReturn("missing@example.com")
+    fun `JWT for an inactive session returns invalid token problem details`() {
+        val accessSession = JwtService.AccessSession("doctor@example.com", UUID.randomUUID())
+        given(jwtService.extractAccessSession("inactive-session.token")).willReturn(accessSession)
 
-        given(adminUserDetailsService.loadUserByUsername("missing@example.com"))
-            .willThrow(UsernameNotFoundException("Internal user details"))
+        given(adminUserDetailsService.loadUserForSession(accessSession.login, accessSession.sessionId))
+            .willThrow(InvalidTokenException("Internal session details"))
 
         mockMvc.get("/api/auth/me") {
-            cookie(Cookie("access_token", "missing-user.token"))
+            cookie(Cookie("access_token", "inactive-session.token"))
         }.andExpect {
             status { isUnauthorized() }
             content {
-                string(Matchers.not(Matchers.containsString("Internal user details")))
+                string(Matchers.not(Matchers.containsString("Internal session details")))
             }
             content {
                 contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)

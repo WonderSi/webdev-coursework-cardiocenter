@@ -1,44 +1,46 @@
 package com.medical.cardio.security
 
-import com.medical.cardio.repository.AdminUserRepository
-import com.medical.cardio.entity.AdminSection
+import com.medical.cardio.entity.EmployeeEntity
+import com.medical.cardio.entity.EmployeePermission
 import com.medical.cardio.entity.Role
-import org.springframework.transaction.annotation.Transactional
+import com.medical.cardio.exception.InvalidTokenException
+import com.medical.cardio.repository.EmployeeRepository
+import com.medical.cardio.repository.EmployeeSessionRepository
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
-import org.springframework.security.core.authority.SimpleGrantedAuthority
 import org.springframework.security.core.userdetails.User
 import org.springframework.security.core.userdetails.UserDetails
 import org.springframework.security.core.userdetails.UserDetailsService
 import org.springframework.security.core.userdetails.UsernameNotFoundException
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Transactional
+import java.time.Instant
+import java.util.UUID
 
 @Service
 class AdminUserDetailsService(
-    private val adminUserRepository: AdminUserRepository
+    private val employeeRepository: EmployeeRepository,
+    private val employeeSessionRepository: EmployeeSessionRepository,
 ) : UserDetailsService {
 
-    /*
-        Поиск пользователя по логину
-        Достаем роль и добавляем префикс
-        Создание объекта UserDetails для Spring Security
-
-        UsernameNotFoundException
-    */
     @Transactional(readOnly = true)
-    override fun loadUserByUsername(email: String): UserDetails =
-        adminUserRepository.findByEmail(email)
-            ?.let { entity ->
-                val authority = SimpleGrantedAuthority("ROLE_${entity.role}")
-                val sections = if (entity.role == Role.SUPER_ADMIN) AdminSection.entries.toSet()
-                    else entity.allowedSections.toSet()
-                User.withUsername(entity.email)
-                    .password(entity.passwordHash)
-                    .authorities(listOf(authority) + sections.map { SimpleGrantedAuthority("SECTION_$it") })
-                    .disabled(entity.isBlocked)
-                    .build()
-            }
-            ?: throw UsernameNotFoundException("Admin user '$email' not found")
+    override fun loadUserByUsername(login: String): UserDetails =
+        employeeRepository.findByLogin(login)?.let(::userDetails)
+            ?: throw UsernameNotFoundException("Employee not found")
 
+    @Transactional(readOnly = true)
+    fun loadUserForSession(login: String, sessionId: UUID): UserDetails =
+        employeeSessionRepository.findActiveEmployee(sessionId, login, Instant.now())?.let(::userDetails)
+            ?: throw InvalidTokenException("Session is no longer active")
+
+    fun userDetails(employee: EmployeeEntity): UserDetails {
+        val permissions = if (employee.role == Role.SUPER_ADMIN) EmployeePermission.entries else employee.permissions
+        val authorities = listOf("ROLE_${employee.role}") + permissions.map(EmployeePermission::name)
+        return User.withUsername(employee.login)
+            .password(employee.passwordHash)
+            .authorities(*authorities.toTypedArray())
+            .disabled(employee.isBlocked)
+            .build()
+    }
 
     fun authentication(userDetails: UserDetails) =
         UsernamePasswordAuthenticationToken(

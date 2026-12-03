@@ -1,5 +1,6 @@
 package com.medical.cardio.config
 
+import com.medical.cardio.entity.EmployeePermission
 import com.medical.cardio.security.AdminUserDetailsService
 import com.medical.cardio.security.JwtAuthFilter
 import com.medical.cardio.security.ProblemResponseWriter
@@ -114,13 +115,18 @@ class SecurityConfig(
             ).permitAll()
             auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
             auth.requestMatchers("/api/admin/super-admin/**").hasRole("SUPER_ADMIN")
-            auth.requestMatchers("/api/admin/dashboard").hasAnyAuthority("ROLE_SUPER_ADMIN", "SECTION_DASHBOARDS")
-            auth.requestMatchers("/api/admin/upload", "/api/admin/upload/**", "/api/admin/patients")
-                .hasAnyAuthority("ROLE_SUPER_ADMIN", "SECTION_UPLOAD_DATA")
-            auth.requestMatchers("/api/admin/retrain")
-                .hasAnyAuthority("ROLE_SUPER_ADMIN", "SECTION_RETRAIN")
-            auth.requestMatchers("/api/admin/model", "/api/admin/dataset/schema")
-                .hasAnyAuthority("ROLE_SUPER_ADMIN", "SECTION_MODEL_TRAINING")
+            auth.requestMatchers(HttpMethod.GET, "/api/admin/dashboard")
+                .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.VIEW_ANALYTICS.name)
+            auth.requestMatchers(HttpMethod.POST, "/api/admin/upload")
+                .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.IMPORT_PATIENTS.name)
+            auth.requestMatchers(HttpMethod.GET, "/api/admin/upload/template")
+                .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.IMPORT_PATIENTS.name)
+            auth.requestMatchers(HttpMethod.POST, "/api/admin/patients")
+                .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.EDIT_PATIENTS.name)
+            auth.requestMatchers(HttpMethod.POST, "/api/admin/retrain")
+                .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.RETRAIN_MODELS.name)
+            auth.requestMatchers(HttpMethod.GET, "/api/admin/model", "/api/admin/dataset/schema")
+                .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.VIEW_MODELS.name)
             auth.requestMatchers("/api/admin/**").hasRole("SUPER_ADMIN")
             auth.anyRequest().authenticated()
         }

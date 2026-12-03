@@ -8,7 +8,6 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
 import org.springframework.security.core.context.SecurityContextHolder
-import org.springframework.security.core.userdetails.UsernameNotFoundException
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource
 import org.springframework.stereotype.Component
 import org.springframework.util.AntPathMatcher
@@ -49,16 +48,12 @@ class JwtAuthFilter(
         }
 
         try {
-            val username = jwtService.extractUsername(token)
-
-            if (username.isNotBlank() && SecurityContextHolder.getContext().authentication == null) {
-                val userDetails = adminUserDetailsService.loadUserByUsername(username)
-
-                if (jwtService.isTokenValid(token, userDetails) && userDetails.isEnabled) {
-                    val authentication = adminUserDetailsService.authentication(userDetails)
-                    authentication.details = WebAuthenticationDetailsSource().buildDetails(request)
-                    SecurityContextHolder.getContext().authentication = authentication
-                }
+            val accessSession = jwtService.extractAccessSession(token)
+            if (SecurityContextHolder.getContext().authentication == null) {
+                val userDetails = adminUserDetailsService.loadUserForSession(accessSession.login, accessSession.sessionId)
+                val authentication = adminUserDetailsService.authentication(userDetails)
+                authentication.details = WebAuthenticationDetailsSource().buildDetails(request)
+                SecurityContextHolder.getContext().authentication = authentication
             }
         } catch (e: TokenExpiredException) {
             log.warn("Expired JWT token")
@@ -75,19 +70,6 @@ class JwtAuthFilter(
             return
         } catch (e: InvalidTokenException) {
             log.warn("Invalid JWT token")
-            val problem = ApiProblem.create(
-                status = HttpStatus.UNAUTHORIZED,
-                type = "urn:cardiocenter:problem:invalid-token",
-                title = "Недействительный токен",
-                detail = "Войдите в систему снова.",
-                code = ApiProblem.INVALID_TOKEN,
-            )
-
-            problemResponseWriter.write(request, response, problem)
-
-            return
-        } catch (e: UsernameNotFoundException) {
-            log.warn("User from token not found")
             val problem = ApiProblem.create(
                 status = HttpStatus.UNAUTHORIZED,
                 type = "urn:cardiocenter:problem:invalid-token",

@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service
 import java.util.Date
 import javax.crypto.SecretKey
 import java.util.Base64
+import java.util.UUID
 import com.medical.cardio.exception.TokenExpiredException
 import com.medical.cardio.exception.InvalidTokenException
 
@@ -38,10 +39,11 @@ class JwtService {
     /**
      * Генерирует токен, включая роли пользователя в claims
      */
-    fun generateToken(userDetails: UserDetails): String {
-        val claims = mapOf(
-            "roles" to userDetails.authorities.map { it.authority }
-        )
+    fun generateToken(userDetails: UserDetails, sessionId: UUID? = null): String {
+        val claims = buildMap<String, Any> {
+            put("roles", userDetails.authorities.map { it.authority })
+            if (sessionId != null) put("sid", sessionId.toString())
+        }
         return generateToken(claims, userDetails)
     }
 
@@ -81,6 +83,23 @@ class JwtService {
 
     fun extractUsername(token: String): String =
         extractClaim(token, Claims::getSubject)
+
+    fun extractAccessSession(token: String): AccessSession {
+        val claims = extractAllClaims(token)
+        val login = claims.subject?.takeIf(String::isNotBlank)
+            ?: throw InvalidTokenException("Access token has no subject")
+        val rawId = claims["sid"] as? String
+            ?: throw InvalidTokenException("Access token has no session")
+        val sessionId = try {
+            UUID.fromString(rawId)
+        } catch (_: IllegalArgumentException) {
+            throw InvalidTokenException("Access token has an invalid session")
+        }
+        if (claims.expiration == null) throw InvalidTokenException("Access token has no expiry")
+        return AccessSession(login, sessionId)
+    }
+
+    data class AccessSession(val login: String, val sessionId: UUID)
 
     @Suppress("UNCHECKED_CAST")
     fun extractRoles(token: String): List<String> =

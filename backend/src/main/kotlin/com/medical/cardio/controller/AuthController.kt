@@ -2,9 +2,9 @@ package com.medical.cardio.controller
 
 import com.medical.cardio.dto.LoginRequest
 import com.medical.cardio.dto.LoginResponse
-import com.medical.cardio.entity.AdminSection
-import com.medical.cardio.entity.Role
+import com.medical.cardio.dto.LoginResult
 import com.medical.cardio.dto.CsrfTokenResponse
+import com.medical.cardio.dto.toLoginResponse
 import com.medical.cardio.security.AuthCookieService
 import com.medical.cardio.service.AuthService
 import io.swagger.v3.oas.annotations.Operation
@@ -44,7 +44,7 @@ class AuthController(
 
     @Operation(
         summary = "Войти в систему",
-        description = "Выдаёт access_token (Path=/) и refresh_token (Path=/api/auth): HttpOnly, SameSite=Strict, Secure в production. Без rememberMe cookie сессионные, refresh действует по умолчанию 1 день. С rememberMe cookie постоянные: access по умолчанию 15 минут, refresh 30 дней. Сроки настраиваются. Тело ответа содержит email и роль. До проверки пароля учитывает попытку входа по IP и введённому email. Превышение лимита возвращает 429 с Retry-After, недоступность проверки — 503; cookie при отказе не выдаются. Неверные данные и блокировка дают одинаковый 401. Для обновления access используйте POST /api/auth/refresh с CSRF-токеном из GET /api/auth/csrf."
+        description = "Создаёт сессию сотрудника и выдаёт сессионные access_token (Path=/) и refresh_token (Path=/api/auth) с HttpOnly, SameSite=Strict и Secure в production. Тело ответа содержит email, роль и permissions. До проверки пароля учитывает попытки входа по IP и email. Превышение лимита возвращает 429 с Retry-After, недоступность проверки — 503. Неверные данные и блокировка дают одинаковый 401. Для обновления получите CSRF-токен из GET /api/auth/csrf."
     )
     @ApiResponses(value = [
         ApiResponse(
@@ -74,23 +74,7 @@ class AuthController(
             email = request.email,
         )
 
-        val result = authService.login(request)
-        val accessCookie = authCookieService.accessToken(
-            result.accessToken,
-            request.rememberMe,
-        )
-        val refreshCookie = authCookieService.refreshToken(
-            result.refreshToken.rawToken,
-            request.rememberMe,
-        )
-
-        return ResponseEntity.ok()
-            .header(
-                HttpHeaders.SET_COOKIE,
-                accessCookie.toString(),
-                refreshCookie.toString(),
-            )
-            .body(result.user)
+        return authenticationResponse(authService.login(request))
     }
 
     @Operation(
@@ -108,7 +92,7 @@ class AuthController(
 
     @Operation(
         summary = "Обновить access token по refresh-сессии",
-        description = "Проверяет refresh_token, его срок, отзыв и блокировку сотрудника. Возвращает текущие email и роль и новую access cookie; режим rememberMe берётся из сессии. Работает без access или с истёкшим/недействительным access. Refresh не заменяется и его исходный срок не продлевается. Сначала получите CSRF-токен через GET /api/auth/csrf.",
+        description = "Обновляет access_token и заменяет refresh_token в той же сессии с её исходным сроком. Возвращает email, роль и актуальные permissions. Использованный refresh_token становится недействительным. Сначала получите CSRF-токен через GET /api/auth/csrf.",
         parameters = [Parameter(
             name = "X-XSRF-TOKEN", `in` = ParameterIn.HEADER, required = true,
             description = "Значение token из GET /api/auth/csrf; браузер также передаёт XSRF-TOKEN cookie"
@@ -116,23 +100,16 @@ class AuthController(
     )
     @SecurityRequirement(name = "refreshCookieAuth")
     @ApiResponses(value = [
-        ApiResponse(responseCode = "200", description = "Новый access_token в Set-Cookie", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "200", description = "Новые access_token и refresh_token в Set-Cookie", useReturnTypeSchema = true),
         ApiResponse(responseCode = "401", ref = "#/components/responses/InvalidRefresh"),
         ApiResponse(responseCode = "403", ref = "#/components/responses/CsrfRejected")
     ])
     @PostMapping("/refresh")
     fun refresh(
         @Parameter(hidden = true) @CookieValue(name = "refresh_token", required = false) rawRefreshToken: String?
-    ): ResponseEntity<LoginResponse> {
-        val result = authService.refresh(rawRefreshToken)
-        val accessCookie = authCookieService.accessToken(result.accessToken, result.rememberMe)
-        return ResponseEntity.ok()
-            .cacheControl(CacheControl.noStore())
-            .header(HttpHeaders.SET_COOKIE, accessCookie.toString())
-            .body(result.user)
-    }
+    ): ResponseEntity<LoginResponse> = authenticationResponse(authService.refresh(rawRefreshToken))
 
-    @Operation(summary = "Получить текущего пользователя", description = "Возвращает email и роль пользователя из действующей cookie.")
+    @Operation(summary = "Получить текущего пользователя", description = "Возвращает email, роль и актуальные permissions сотрудника с действующей сессией.")
     @SecurityRequirement(name = "cookieAuth")
     @ApiResponses(value = [
         ApiResponse(responseCode = "200", description = "Текущий пользователь", useReturnTypeSchema = true),
@@ -140,21 +117,11 @@ class AuthController(
     ])
     @GetMapping("/me")
     fun me(@Parameter(hidden = true) @AuthenticationPrincipal user: UserDetails): ResponseEntity<LoginResponse> =
-        ResponseEntity.ok(
-            LoginResponse(
-                email = user.username,
-                role = user.authorities.first { authority ->
-                    Role.entries.any { authority.authority == "ROLE_$it" }
-                }.authority,
-                allowedSections = AdminSection.entries.filter { section ->
-                    user.authorities.any { it.authority == "SECTION_$section" || it.authority == "ROLE_SUPER_ADMIN" }
-                }.toSet()
-            )
-        )
+        ResponseEntity.ok(user.toLoginResponse())
 
     @Operation(
         summary = "Выйти из системы",
-        description = "Отзывает только refresh из текущей cookie и сохраняет время первого отзыва, затем удаляет access_token и refresh_token с исходными Path и флагами. Повторный выход и отсутствующий, неизвестный или истёкший refresh завершаются успешно. Действующий access не требуется. Нужен CSRF-токен из GET /api/auth/csrf. Другие сессии сотрудника продолжают работать. Копия уже выданного access может действовать до своего истечения.",
+        description = "Отзывает сессию по текущему refresh_token и удаляет обе cookie. Уже выданные access-токены этой сессии сразу теряют силу. Повторный выход, отсутствующий, неизвестный или истёкший refresh завершаются успешно. Другие сессии сотрудника продолжают работать. Получите CSRF-токен из GET /api/auth/csrf.",
         parameters = [Parameter(
             name = "X-XSRF-TOKEN", `in` = ParameterIn.HEADER, required = true,
             description = "Значение token из GET /api/auth/csrf вместе с XSRF-TOKEN cookie"
@@ -189,4 +156,14 @@ class AuthController(
             )
             .build()
     }
+
+    private fun authenticationResponse(result: LoginResult): ResponseEntity<LoginResponse> =
+        ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .header(
+                HttpHeaders.SET_COOKIE,
+                authCookieService.accessToken(result.accessToken, rememberMe = false).toString(),
+                authCookieService.refreshToken(result.refreshToken.rawToken, rememberMe = false).toString(),
+            )
+            .body(result.user)
 }
