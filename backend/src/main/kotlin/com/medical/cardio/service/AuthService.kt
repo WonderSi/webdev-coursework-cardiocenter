@@ -27,12 +27,13 @@ class AuthService(
 ) {
     @Transactional
     fun login(request: LoginRequest): LoginResult {
+        // Password resets and blocking take the same lock before revoking sessions.
+        val employee = employeeRepository.findByLoginForUpdate(request.email)
         authenticationManager.authenticate(
             UsernamePasswordAuthenticationToken(request.email, request.password)
         )
 
-        val employee = employeeRepository.findByLogin(request.email)
-            ?: throw BadCredentialsException("Invalid credentials")
+        if (employee == null) throw BadCredentialsException("Invalid credentials")
         if (employee.isBlocked) throw DisabledException("User is disabled")
 
         val session = employeeSessionService.issue(employee, refreshTokenConfig.lifetimeFor(false))

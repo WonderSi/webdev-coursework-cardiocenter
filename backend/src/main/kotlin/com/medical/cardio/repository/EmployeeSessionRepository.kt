@@ -59,4 +59,17 @@ interface EmployeeSessionRepository : JpaRepository<EmployeeSessionEntity, UUID>
         @Param("refreshTokenHash") refreshTokenHash: String,
         @Param("revokedAt") revokedAt: Instant,
     ): Int
+
+    @Modifying(flushAutomatically = true)
+    @Query(
+        """
+        UPDATE EmployeeSessionEntity session
+        SET session.revokedAt = greatest(session.createdAt, :revokedAt)
+        WHERE session.employee.id = :employeeId AND session.revokedAt IS NULL
+        """,
+    )
+    fun revokeAllByEmployeeId(
+        @Param("employeeId") employeeId: Long,
+        @Param("revokedAt") revokedAt: Instant,
+    ): Int
 }

@@ -16,6 +16,7 @@ import com.medical.cardio.security.JwtAuthFilter
 import com.medical.cardio.security.JwtService
 import com.medical.cardio.security.ProblemResponseWriter
 import com.medical.cardio.service.AuthService
+import com.medical.cardio.service.AdminService
 import com.medical.cardio.service.EmployeeSessionService
 import com.medical.cardio.service.LoginRateLimitService
 import com.medical.cardio.support.PostgresTestContainer
@@ -29,12 +30,13 @@ import org.springframework.boot.autoconfigure.data.jpa.JpaRepositoriesAutoConfig
 import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
 import org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
 import org.springframework.boot.orm.jpa.EntityManagerFactoryBuilder
-import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.ComponentScan
+import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.FilterType
 import org.springframework.context.annotation.Import
+import org.springframework.context.annotation.Profile
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
@@ -63,6 +65,7 @@ class EmployeeAuthIntegrationTest {
             Flyway.configure().dataSource(postgres.dataSource).load().migrate()
             WebApplicationContextRunner()
                 .withUserConfiguration(AuthTestConfiguration::class.java)
+                .withInitializer { it.environment.addActiveProfile("employee-web-test") }
                 .withBean(DataSource::class.java, { postgres.dataSource })
                 .withPropertyValues(
                     "spring.flyway.enabled=false",
@@ -171,7 +174,8 @@ class EmployeeAuthIntegrationTest {
 
     private data class AuthCookies(val access: Cookie, val refresh: Cookie)
 
-    @TestConfiguration(proxyBeanMethods = false)
+    @Configuration(proxyBeanMethods = false)
+    @Profile("employee-web-test")
     @EnableAutoConfiguration(exclude = [
         JpaRepositoriesAutoConfiguration::class,
         RedisAutoConfiguration::class,
@@ -188,7 +192,7 @@ class EmployeeAuthIntegrationTest {
         AuthController::class, AuthService::class, EmployeeSessionService::class, RefreshTokenConfig::class,
         AuthCookieService::class, AdminUserDetailsService::class, BootstrapAdminConfig::class,
         JwtAuthFilter::class, JwtService::class, SecurityConfig::class, ProblemResponseWriter::class,
-        GlobalExceptionHandler::class,
+        GlobalExceptionHandler::class, AdminController::class, AdminService::class,
     )
     class AuthTestConfiguration {
         @Bean

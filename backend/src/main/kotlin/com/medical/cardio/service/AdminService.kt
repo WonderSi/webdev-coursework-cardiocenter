@@ -1,74 +1,86 @@
 package com.medical.cardio.service
 
-import com.medical.cardio.repository.AdminUserRepository
+import com.medical.cardio.dto.CreateDoctorRequest
+import com.medical.cardio.dto.DoctorResponse
+import com.medical.cardio.entity.EmployeeEntity
+import com.medical.cardio.entity.EmployeePermission
+import com.medical.cardio.entity.Role
+import com.medical.cardio.repository.EmployeeRepository
+import com.medical.cardio.repository.EmployeeSessionRepository
+import org.hibernate.exception.ConstraintViolationException
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.stereotype.Service
-import com.medical.cardio.dto.DoctorResponse
-import com.medical.cardio.dto.CreateDoctorRequest
-import com.medical.cardio.entity.Role
-import com.medical.cardio.entity.AdminUserEntity
-import com.medical.cardio.entity.AdminSection
 import org.springframework.transaction.annotation.Transactional
+import java.time.Instant
 
 @Service
 class AdminService(
-    private val adminUserRepository: AdminUserRepository,
-    private val passwordEncoder: PasswordEncoder
+    private val employeeRepository: EmployeeRepository,
+    private val employeeSessionRepository: EmployeeSessionRepository,
+    private val passwordEncoder: PasswordEncoder,
 ) {
-
+    @Transactional
     fun resetPassword(userId: Long, newPassword: String) {
-        val user = adminUserRepository.findById(userId)
-            .orElseThrow { NoSuchElementException("User with id $userId not found") }
-
+        val user = findEmployeeForUpdate(userId)
         user.passwordHash = passwordEncoder.encode(newPassword)
-        adminUserRepository.save(user)
+        employeeSessionRepository.revokeAllByEmployeeId(user.id, Instant.now())
     }
 
     @Transactional(readOnly = true)
-    fun getDoctors(): List<DoctorResponse> {
-        val doctors = adminUserRepository.findAllByRole(Role.DOCTOR)
-        return doctors.map { doctorResponse(it) }
-    }
+    fun getDoctors(): List<DoctorResponse> =
+        employeeRepository.findAllByRoleOrderById(Role.DOCTOR).map(::doctorResponse)
 
     @Transactional
     fun createDoctor(request: CreateDoctorRequest): DoctorResponse {
-        if (adminUserRepository.existsByEmail(request.email)) {
-            throw IllegalArgumentException("Пользователь с таким email уже существует")
-        }
-
-        val user = AdminUserEntity(
-            email = request.email,
+        val doctor = EmployeeEntity(
+            displayName = request.displayName.trim(),
+            login = request.email,
             passwordHash = passwordEncoder.encode(request.password),
             role = Role.DOCTOR,
-            allowedSections = request.allowedSections.toMutableSet()
+            permissions = request.permissions.toMutableSet(),
         )
 
-        val savedUser = adminUserRepository.save(user)
-        return doctorResponse(savedUser)
+        try {
+            return doctorResponse(employeeRepository.saveAndFlush(doctor))
+        } catch (exception: DataIntegrityViolationException) {
+            val violation = exception.cause as? ConstraintViolationException
+            if (violation?.constraintName == "employees_login_key") {
+                throw IllegalArgumentException("Пользователь с таким email уже существует", exception)
+            }
+            throw exception
+        }
     }
 
     @Transactional
-    fun updateDoctorSections(userId: Long, allowedSections: Set<AdminSection>): DoctorResponse {
-        val user = adminUserRepository.findById(userId)
-            .orElseThrow { NoSuchElementException("User with id $userId not found") }
-        require(user.role == Role.DOCTOR) { "Изменять разделы можно только у врача" }
-        user.allowedSections.clear()
-        user.allowedSections.addAll(allowedSections)
-        return doctorResponse(user)
+    fun updateDoctorPermissions(userId: Long, permissions: Set<EmployeePermission>): DoctorResponse {
+        val doctor = findEmployeeForUpdate(userId)
+        require(doctor.role == Role.DOCTOR) { "Изменять права можно только у врача" }
+        doctor.permissions.clear()
+        doctor.permissions.addAll(permissions)
+        return doctorResponse(doctor)
     }
 
-    private fun doctorResponse(user: AdminUserEntity): DoctorResponse =
-        DoctorResponse(user.id, user.email, user.isBlocked, user.allowedSections.toSet())
-
+    @Transactional
     fun updateDoctorBlocked(userId: Long, isBlocked: Boolean) {
-        val user = adminUserRepository.findById(userId)
-            .orElseThrow { NoSuchElementException("User with id $userId not found") }
+        val doctor = findEmployeeForUpdate(userId)
+        require(doctor.role == Role.DOCTOR) { "Изменять блокировку можно только у врача" }
 
-        if (user.role != Role.DOCTOR) {
-            throw IllegalArgumentException("Изменять блокировку можно только у врача")
+        doctor.isBlocked = isBlocked
+        if (isBlocked) {
+            employeeSessionRepository.revokeAllByEmployeeId(doctor.id, Instant.now())
         }
-
-        user.isBlocked = isBlocked
-        adminUserRepository.save(user)
     }
+
+    private fun findEmployeeForUpdate(id: Long): EmployeeEntity =
+        employeeRepository.findByIdForUpdate(id)
+            ?: throw NoSuchElementException("Employee with id $id not found")
+
+    private fun doctorResponse(doctor: EmployeeEntity): DoctorResponse = DoctorResponse(
+        id = doctor.id,
+        email = doctor.login,
+        displayName = doctor.displayName,
+        isBlocked = doctor.isBlocked,
+        permissions = doctor.permissions.toSet(),
+    )
 }
