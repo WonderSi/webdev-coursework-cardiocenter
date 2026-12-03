@@ -2,6 +2,8 @@ package com.medical.cardio.repository
 
 import com.medical.cardio.entity.EmployeeEntity
 import com.medical.cardio.entity.EmployeeSessionEntity
+import com.medical.cardio.exception.InvalidRefreshTokenException
+import com.medical.cardio.service.EmployeeSessionService
 import com.medical.cardio.support.PostgresTestContainer
 import org.flywaydb.core.Flyway
 import org.hibernate.Session
@@ -11,16 +13,70 @@ import org.hibernate.boot.registry.StandardServiceRegistryBuilder
 import org.hibernate.cfg.AvailableSettings
 import org.junit.jupiter.api.Test
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory
+import java.security.MessageDigest
 import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.HexFormat
 import java.util.concurrent.Callable
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class EmployeeSessionRepositoryTest {
+    @Test
+    fun `service rotates raw tokens without extending the session`() {
+        withSessionFactory { factory ->
+            val initialToken = "fixture-initial-token"
+            val sessionCreatedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+            val expiresAt = sessionCreatedAt.plusSeconds(600)
+            val (employeeId, sessionId) = factory.fromTransaction { session ->
+                val employee = session.persistEmployee("rotation-service@example.invalid")
+                val saved = session.sessionRepository().saveAndFlush(
+                    EmployeeSessionEntity(
+                        employee = employee,
+                        refreshTokenHash = sha256(initialToken),
+                        createdAt = sessionCreatedAt,
+                        expiresAt = expiresAt,
+                    ),
+                )
+                employee.id to assertNotNull(saved.id)
+            }
+
+            val first = factory.fromTransaction { session ->
+                EmployeeSessionService(session.sessionRepository()).rotate(initialToken)
+            }
+            assertEquals(employeeId, first.employeeId)
+            assertEquals(expiresAt, first.refreshToken.expiresDate)
+            assertNotEquals(initialToken, first.refreshToken.rawToken)
+
+            assertFailsWith<InvalidRefreshTokenException> {
+                factory.fromTransaction { session ->
+                    EmployeeSessionService(session.sessionRepository()).rotate(initialToken)
+                }
+            }
+
+            val second = factory.fromTransaction { session ->
+                EmployeeSessionService(session.sessionRepository()).rotate(first.refreshToken.rawToken)
+            }
+            assertEquals(employeeId, second.employeeId)
+            assertEquals(expiresAt, second.refreshToken.expiresDate)
+            assertNotEquals(first.refreshToken.rawToken, second.refreshToken.rawToken)
+
+            factory.inTransaction { session ->
+                val repository = session.sessionRepository()
+                assertNull(repository.findByRefreshTokenHash(sha256(first.refreshToken.rawToken)))
+                val stored = assertNotNull(repository.findByRefreshTokenHash(sha256(second.refreshToken.rawToken)))
+                assertEquals(sessionId, stored.id)
+                assertEquals(1L, repository.count())
+            }
+        }
+    }
+
     @Test
     fun `concurrent rotations allow one replacement and preserve the original expiry`() {
         withSessionFactory { factory ->
@@ -95,6 +151,9 @@ class EmployeeSessionRepositoryTest {
 
     private fun Session.sessionRepository(): EmployeeSessionRepository =
         JpaRepositoryFactory(this).getRepository(EmployeeSessionRepository::class.java)
+
+    private fun sha256(rawToken: String): String =
+        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(rawToken.toByteArray(Charsets.UTF_8)))
 
     private fun Session.persistEmployee(login: String, blocked: Boolean = false): EmployeeEntity =
         EmployeeEntity(
