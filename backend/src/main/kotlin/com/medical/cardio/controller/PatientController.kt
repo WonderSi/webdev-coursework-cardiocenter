@@ -1,7 +1,7 @@
 package com.medical.cardio.controller
 
-import com.medical.cardio.dto.PatientManualCreateRequest
-import com.medical.cardio.service.UploadService
+import com.medical.cardio.dto.ManualExaminationRequest
+import com.medical.cardio.service.ExaminationService
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.media.Content
 import io.swagger.v3.oas.annotations.responses.ApiResponse
@@ -19,23 +19,24 @@ import org.springframework.web.bind.annotation.RestController
 @SecurityRequirement(name = "cookieAuth")
 @RestController
 @RequestMapping("/api/admin/patients")
-class PatientController(
-    private val uploadService: UploadService
+internal class PatientController(
+    private val examinations: ExaminationService,
 ) {
     @Operation(
-        summary = "Добавить пациента вручную",
-        description = "Сохраняет обследование city/region от имени текущего сотрудника. modelKind и chronicLungDisease обязательны. Для city используется 2021: year можно не передавать, другой год отклоняется. Для region year равен null. Профессия: новый код 1–13 notebook-13-v1, остальные справочники также принимают коды, не ID. Диагнозы и прежние лабораторные поля не входят в новый контракт. Прогноз и переобучение этот запрос не запускает."
+        summary = "Добавить обследование к карточке пациента",
+        description = "Сохраняет обследование от имени текущего сотрудника. Передайте patientCode и либо examinationDate, либо обе границы periodStart и periodEnd. Формат даты YYYY-MM-DD."
     )
     @ApiResponses(value = [
-        ApiResponse(responseCode = "200", description = "Пациент сохранён, тело ответа отсутствует", content = [Content()]),
+        ApiResponse(responseCode = "200", description = "Обследование сохранено, тело ответа отсутствует", content = [Content()]),
         ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
+        ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound"),
         ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
         ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden")
     ])
     @PostMapping
-    fun createPatient(@RequestBody request: PatientManualCreateRequest): ResponseEntity<Void> {
-        val email = SecurityContextHolder.getContext().authentication.name
-        uploadService.savePatient(request, email)
+    fun appendExamination(@RequestBody request: ManualExaminationRequest): ResponseEntity<Void> {
+        val login = SecurityContextHolder.getContext().authentication.name
+        examinations.append(request, login)
         return ResponseEntity.ok().build()
     }
 }

@@ -1,0 +1,70 @@
+package com.medical.cardio.service
+
+import com.medical.cardio.dto.ManualExaminationRequest
+import com.medical.cardio.repository.ExaminationRepository
+import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.cache.CacheManager
+import org.springframework.stereotype.Service
+import java.math.BigDecimal
+
+@Service
+internal class ExaminationService(
+    private val examinations: ExaminationRepository,
+    private val caches: ObjectProvider<CacheManager>,
+) {
+    fun append(request: ManualExaminationRequest, login: String) {
+        val code = request.patientCode?.trim().orEmpty()
+        if (code.length !in 1..100 || code.any { it.isISOControl() }) {
+            invalidExaminationField("patientCode", "Укажите код карточки длиной от 1 до 100 символов.")
+        }
+
+        val date = request.examinationDate
+        if (date != null && (request.periodStart != null || request.periodEnd != null)) {
+            invalidExaminationField("examinationDate", "Укажите одну дату обследования или обе границы периода.")
+        }
+        val start = date ?: request.periodStart
+            ?: invalidExaminationField("periodStart", "Укажите дату обследования или начало периода.")
+        val end = date ?: request.periodEnd
+            ?: invalidExaminationField("periodEnd", "Укажите конец периода.")
+
+        val alcohol = request.alcohol
+        if (alcohol == null || alcohol !in BigDecimal.ONE..BigDecimal.valueOf(3) || alcohol.stripTrailingZeros().scale() > 0) {
+            invalidExaminationField("alcohol", "Укажите целое число от 1 до 3.")
+        }
+
+        val input = mapOf(
+            "observed_from" to ((if (date == null) "periodStart" else "examinationDate") to start),
+            "observed_to" to ((if (date == null) "periodEnd" else "examinationDate") to end),
+            "age_years" to ("age" to request.age),
+            "gender_code" to ("gender" to request.gender),
+            "district_code" to ("region" to request.region),
+            "profession_code" to ("profession" to request.profession),
+            "alcohol_code" to ("alcohol" to alcohol.subtract(BigDecimal.ONE)),
+            "chronic_lung_disease" to ("chronicLungDisease" to request.chronicLungDisease),
+            "height_cm" to ("height" to request.height),
+            "weight_kg" to ("weight" to request.weight),
+            "hip_circumference_cm" to ("hipMeasurement" to request.hipMeasurement),
+            "glucose_mmol_l" to ("glucose" to request.glucose),
+            "cholesterol_mmol_l" to ("cholesterol" to request.cholesterol),
+            "hdl_mmol_l" to ("hdlCholesterol" to request.hdlCholesterol),
+            "ldl_mmol_l" to ("ldlCholesterol" to request.ldlCholesterol),
+            "triglycerides_mmol_l" to ("triglycerides" to request.triglycerides),
+        )
+        val values = try {
+            ExaminationFields.parse(input.mapValues { (_, entry) -> entry.second?.toString().orEmpty() })
+        } catch (exception: ExaminationFieldException) {
+            invalidExaminationField(input.getValue(exception.field).first, exception.message.orEmpty())
+        }
+
+        if (!examinations.insertManual(code, login, values)) {
+            throw NoSuchElementException("Patient card not found")
+        }
+        runCatching { caches.ifAvailable?.getCache("dashboard-stats")?.clear() }
+            .onFailure { log.warn("Could not clear dashboard cache after saving an examination") }
+    }
+
+    private companion object {
+        val log = LoggerFactory.getLogger(ExaminationService::class.java)
+    }
+}

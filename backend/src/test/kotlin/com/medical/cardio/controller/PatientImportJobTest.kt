@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.medical.cardio.BaseIntegrationTest
 import com.medical.cardio.entity.EmployeeEntity
 import com.medical.cardio.entity.EmployeePermission
+import com.medical.cardio.repository.ExaminationRepository
 import com.medical.cardio.repository.EmployeeRepository
+import com.medical.cardio.service.ExaminationService
 import com.medical.cardio.service.upload.ImportJobRepository
 import com.medical.cardio.service.upload.ImportStorage
 import com.medical.cardio.service.upload.ImportTemplate
@@ -17,10 +19,16 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.kotlin.doThrow
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.TestConfiguration
+import org.springframework.cache.Cache
+import org.springframework.cache.CacheManager
 import org.springframework.context.annotation.Import
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
@@ -29,11 +37,13 @@ import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.test.context.ActiveProfiles
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.multipart
 import org.springframework.test.web.servlet.post
 import java.io.ByteArrayOutputStream
+import java.math.BigDecimal
 import java.nio.charset.Charset
 import java.nio.file.Files
 import java.util.UUID
@@ -52,20 +62,21 @@ class PatientImportJobTest : BaseIntegrationTest() {
     @Autowired private lateinit var passwords: PasswordEncoder
     @Autowired private lateinit var worker: PatientImportWorker
     @Autowired private lateinit var jobs: ImportJobRepository
+    @MockitoBean private lateinit var cacheManager: CacheManager
     private lateinit var owner: Cookie
     private lateinit var other: Cookie
     private lateinit var reader: Cookie
 
     @BeforeEach
     fun setUp() {
-        owner = login("import-owner@example.invalid", canImport = true)
-        other = login("import-other@example.invalid", canImport = true)
-        reader = login("import-reader@example.invalid", canImport = false)
+        owner = login("import-owner@example.invalid", EmployeePermission.IMPORT_PATIENTS)
+        other = login("import-other@example.invalid", EmployeePermission.IMPORT_PATIENTS, EmployeePermission.EDIT_PATIENTS)
+        reader = login("import-reader@example.invalid")
     }
 
     @AfterEach
     fun cleanUp() {
-        jdbc.update("DELETE FROM examinations WHERE import_id IS NOT NULL")
+        jdbc.update("DELETE FROM examinations USING patients WHERE examinations.patient_id = patients.id AND patients.import_id IS NOT NULL")
         jdbc.update("DELETE FROM patients WHERE import_id IS NOT NULL")
         jdbc.update("DELETE FROM patient_import_jobs")
         jdbc.update("DELETE FROM patient_imports")
@@ -73,6 +84,78 @@ class PatientImportJobTest : BaseIntegrationTest() {
         jdbc.update("DELETE FROM employee_permissions WHERE employee_id IN (SELECT id FROM employees WHERE login LIKE 'import-%@example.invalid')")
         jdbc.update("DELETE FROM employees WHERE login LIKE 'import-%@example.invalid'")
         Files.newDirectoryStream(directory, "import-*").use { files -> files.forEach { Files.deleteIfExists(it) } }
+    }
+
+    @Test
+    fun `manual visit is appended to the imported card and records the employee who added it`() {
+        val code = importCard()
+
+        manualExamination(code, mapOf("examinationDate" to "2026-04-04"), owner)
+            .andExpect { status { isForbidden() } }
+        manualExamination(code, mapOf("examinationDate" to "2026-04-04"), null)
+            .andExpect { status { isUnauthorized() } }
+        val dashboardCache = mock<Cache>()
+        whenever(cacheManager.getCache("dashboard-stats")).thenReturn(dashboardCache)
+        doThrow(IllegalStateException("Test cache failure")).whenever(dashboardCache).clear()
+        manualExamination(code, mapOf("examinationDate" to "2026-04-04"), other)
+            .andExpect { status { isOk() } }
+        verify(dashboardCache).clear()
+        assertCounts(1, 1, 2)
+
+        val rows = jdbc.queryForList("""
+            SELECT exam.patient_id, exam.observed_from, exam.observed_to, exam.import_id, exam.file_row,
+                   exam.alcohol_code, exam.weight_kg, exam.chronic_lung_disease, employee.login
+            FROM examinations exam JOIN employees employee ON employee.id = exam.recorded_by
+            ORDER BY exam.id
+        """.trimIndent())
+        val (imported, manual) = rows
+        assertEquals(imported["patient_id"], manual["patient_id"])
+        assertNotNull(imported["import_id"])
+        assertEquals(null, manual["import_id"])
+        assertEquals(null, manual["file_row"])
+        assertEquals("2026-04-04", manual["observed_from"].toString())
+        assertEquals("2026-04-04", manual["observed_to"].toString())
+        assertEquals("import-other@example.invalid", manual["login"])
+        assertEquals(2, (manual["alcohol_code"] as Number).toInt())
+        assertEquals(BigDecimal("76.25"), manual["weight_kg"])
+        assertEquals(false, manual["chronic_lung_disease"])
+    }
+
+    @Test
+    fun `manual entry accepts a period and rejects ambiguous dates or unknown cards`() {
+        val code = importCard()
+        val validDate = mapOf("examinationDate" to "2026-04-04")
+        manualExamination("P-missing", validDate, other).andExpect {
+            status { isNotFound() }
+            jsonPath("$.code") { value("NOT_FOUND") }
+        }
+        val invalid = listOf(
+            "patientCode" to (validDate + ("patientCode" to " ")),
+            "periodStart" to emptyMap(),
+            "periodEnd" to mapOf("periodStart" to "2026-04-01"),
+            "periodEnd" to mapOf("periodStart" to "2026-04-01", "periodEnd" to "2026-03-30"),
+            "examinationDate" to (validDate + ("periodStart" to "2026-04-01")),
+            "examinationDate" to mapOf("examinationDate" to "2026-02-31"),
+            "age" to (validDate + ("age" to 45.5)),
+            "alcohol" to (validDate + ("alcohol" to 0)),
+            "weight" to (validDate + ("weight" to 0)),
+            "glucose" to (validDate + ("glucose" to -1)),
+        )
+        for ((field, overrides) in invalid) {
+            manualExamination(code, overrides, other).andExpect {
+                status { isBadRequest() }
+                jsonPath("$.code") { value("VALIDATION_ERROR") }
+                jsonPath("$.errors[0].field") { value(field) }
+            }
+        }
+        assertCounts(1, 1, 1)
+
+        manualExamination(code, mapOf("periodStart" to "2026-04-01", "periodEnd" to "2026-04-30"), other)
+            .andExpect { status { isOk() } }
+        val manual = jdbc.queryForMap("SELECT observed_from, observed_to FROM examinations WHERE import_id IS NULL")
+        assertEquals("2026-04-01", manual["observed_from"].toString())
+        assertEquals("2026-04-30", manual["observed_to"].toString())
+        assertCounts(1, 1, 2)
     }
 
     @Test
@@ -205,11 +288,28 @@ class PatientImportJobTest : BaseIntegrationTest() {
         assertCounts(1, 251, 252)
     }
 
-    private fun login(email: String, canImport: Boolean): Cookie {
+    private fun importCard(): String {
+        val id = submit(csv(valid))
+        worker.processNext()
+        report(id, "SUCCEEDED")
+        return checkNotNull(jdbc.queryForObject("SELECT patient_code FROM patients", String::class.java))
+    }
+
+    private fun manualExamination(code: String, overrides: Map<String, Any?>, employee: Cookie?) =
+        mvc.post("/api/admin/patients") {
+            if (employee != null) cookie(employee)
+            contentType = MediaType.APPLICATION_JSON
+            content = json.writeValueAsString(mapOf(
+                "patientCode" to code, "age" to 45, "gender" to 1, "region" to 2, "profession" to 3,
+                "alcohol" to 3, "chronicLungDisease" to 0, "height" to 175, "weight" to BigDecimal("76.25"),
+            ) + overrides)
+        }
+
+    private fun login(email: String, vararg permissions: EmployeePermission): Cookie {
         val password = "SyntheticTestPassword!"
         employees.save(EmployeeEntity(
             displayName = "Test Employee", login = email, passwordHash = passwords.encode(password),
-            permissions = if (canImport) mutableSetOf(EmployeePermission.IMPORT_PATIENTS) else mutableSetOf(),
+            permissions = permissions.toMutableSet(),
         ))
         return assertNotNull(mvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
@@ -249,7 +349,8 @@ class PatientImportJobTest : BaseIntegrationTest() {
 
     @TestConfiguration(proxyBeanMethods = false)
     @Import(UploadController::class, PatientImportService::class, ImportJobRepository::class, ImportStorage::class,
-        ImportTemplate::class, PatientImportWriter::class, PatientImportWorker::class)
+        ImportTemplate::class, PatientImportWriter::class, PatientImportWorker::class, PatientController::class,
+        ExaminationService::class, ExaminationRepository::class)
     class ImportComponents
 
     companion object {

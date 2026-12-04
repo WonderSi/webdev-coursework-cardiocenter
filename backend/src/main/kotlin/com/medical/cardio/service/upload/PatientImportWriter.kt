@@ -2,18 +2,18 @@ package com.medical.cardio.service.upload
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.medical.cardio.dto.PatientImportReport
+import com.medical.cardio.repository.ExaminationRepository
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.nio.file.Files
 import java.nio.file.Path
-import java.sql.Statement
-import java.time.LocalDate
 
 @Service
 internal class PatientImportWriter(
     private val jdbc: JdbcTemplate,
+    private val examinations: ExaminationRepository,
     private val jobs: ImportJobRepository,
     private val json: ObjectMapper,
 ) {
@@ -37,7 +37,7 @@ internal class PatientImportWriter(
                 .chunked(ImportLimits.BATCH_SIZE)
                 .forEach { batch ->
                     insertPatients(batch, importId, job.owner)
-                    insertExaminations(batch, importId, job.owner)
+                    examinations.insertImported(batch, importId, job.owner)
                     saved += batch.size
                 }
         }
@@ -56,28 +56,5 @@ internal class PatientImportWriter(
             """.trimIndent(),
             rows.map { it.key }.distinct().map { key -> arrayOf<Any?>(importId, key, owner) },
         )
-    }
-
-    private fun insertExaminations(rows: List<ImportObservation>, importId: Long, owner: Long) {
-        val updates = jdbc.batchUpdate(
-            """
-            INSERT INTO examinations (
-                patient_id, import_id, file_row, observed_from, observed_to, recorded_by,
-                age_years, gender_code, district_code, profession_code, alcohol_code, chronic_lung_disease,
-                ${ImportTemplate.numericColumns.joinToString(", ")}, apolipoprotein_a_unit, apolipoprotein_b_unit
-            )
-            SELECT patient.id, patient.import_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ${ImportTemplate.numericColumns.joinToString(", ") { "?" }}, ?, ?
-            FROM patients patient WHERE patient.import_id = ? AND patient.file_patient_key = ?
-            """.trimIndent(),
-            rows.map { row ->
-                listOf(
-                    row.row, LocalDate.parse(row.observedFrom), LocalDate.parse(row.observedTo), owner,
-                    row.age, row.gender, row.district, row.profession, row.alcohol, row.chronicLungDisease,
-                ).plus(ImportTemplate.numericColumns.map { row.measurements[it] })
-                    .plus(listOf(row.apolipoproteinAUnit, row.apolipoproteinBUnit, importId, row.key)).toTypedArray()
-            },
-        )
-        check(updates.all { it == 1 || it == Statement.SUCCESS_NO_INFO })
     }
 }

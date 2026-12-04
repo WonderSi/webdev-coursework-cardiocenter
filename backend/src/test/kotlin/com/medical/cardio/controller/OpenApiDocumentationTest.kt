@@ -54,7 +54,7 @@ class OpenApiDocumentationTest {
 
     @MockitoBean lateinit var adminService: AdminService
     @MockitoBean lateinit var dashboardService: DashboardService
-    @MockitoBean lateinit var uploadService: UploadService
+    @MockitoBean private lateinit var examinationService: ExaminationService
     @MockitoBean private lateinit var importService: PatientImportService
     @MockitoBean private lateinit var importTemplate: ImportTemplate
     @MockitoBean lateinit var retrainService: RetrainService
@@ -137,6 +137,13 @@ class OpenApiDocumentationTest {
         assertEquals("#/components/responses/ImportQueueFull", upload.at("/responses/429/\$ref").asText())
         assertEquals(importJobResponse, paths.path("/api/admin/upload/jobs/{id}").path("get")
             .at("/responses/200/content/application~1json/schema/\$ref").asText())
+        val manualExamination = paths.path("/api/admin/patients").path("post")
+        assertEquals("#/components/responses/NotFound", manualExamination.at("/responses/404/\$ref").asText())
+        val examinationSchema = document.at("/components/schemas/ManualExaminationRequest")
+        assertTrue(examinationSchema.path("required").any { it.asText() == "patientCode" })
+        assertEquals("date", examinationSchema.at("/properties/examinationDate/format").asText())
+        assertEquals("date", examinationSchema.at("/properties/periodStart/format").asText())
+        assertEquals("date", examinationSchema.at("/properties/periodEnd/format").asText())
     }
 
     @Test
