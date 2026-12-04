@@ -6,6 +6,8 @@ import com.medical.cardio.config.ProblemOpenApiConfig
 import com.medical.cardio.repository.GlossaryRepository
 import com.medical.cardio.security.AuthCookieService
 import com.medical.cardio.service.*
+import com.medical.cardio.service.upload.ImportTemplate
+import com.medical.cardio.service.upload.PatientImportService
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
 import org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration
@@ -53,6 +55,8 @@ class OpenApiDocumentationTest {
     @MockitoBean lateinit var adminService: AdminService
     @MockitoBean lateinit var dashboardService: DashboardService
     @MockitoBean lateinit var uploadService: UploadService
+    @MockitoBean private lateinit var importService: PatientImportService
+    @MockitoBean private lateinit var importTemplate: ImportTemplate
     @MockitoBean lateinit var retrainService: RetrainService
     @MockitoBean lateinit var surveyService: SurveyService
     @MockitoBean lateinit var glossaryRepository: GlossaryRepository
@@ -83,7 +87,7 @@ class OpenApiDocumentationTest {
                 assertEquals(protected, operation.path("security").any { it.has("cookieAuth") }, path)
             }
         }
-        assertEquals(18, operationCount)
+        assertEquals(19, operationCount)
         assertTrue(paths.path("/api/admin/dataset/schema").has("get"))
         assertTrue(paths.path("/api/admin/retrain").path("post")
             .path("requestBody").path("content").has("multipart/form-data"))
@@ -127,6 +131,12 @@ class OpenApiDocumentationTest {
         assertEquals(setOf("email", "role", "permissions"), loginResponse.fieldNames().asSequence().toSet())
         assertEquals("binary", paths.path("/api/admin/upload/template").path("get")
             .at("/responses/200/content/application~1octet-stream/schema/format").asText())
+        val upload = paths.path("/api/admin/upload").path("post")
+        val importJobResponse = "#/components/schemas/PatientImportJobResponse"
+        assertEquals(importJobResponse, upload.at("/responses/202/content/application~1json/schema/\$ref").asText())
+        assertEquals("#/components/responses/ImportQueueFull", upload.at("/responses/429/\$ref").asText())
+        assertEquals(importJobResponse, paths.path("/api/admin/upload/jobs/{id}").path("get")
+            .at("/responses/200/content/application~1json/schema/\$ref").asText())
     }
 
     @Test
@@ -159,7 +169,7 @@ class OpenApiDocumentationTest {
         document.path("paths").fields().forEachRemaining { (path, methods) ->
             methods.fields().forEachRemaining { (method, operation) ->
                 if (path != "/api/auth/login" || method != "post") {
-                    assertFalse(operation.path("responses").has("429"), "$method $path")
+                    assertNotEquals(responseRef, operation.at("/responses/429/\$ref").asText(), "$method $path")
                 }
             }
         }

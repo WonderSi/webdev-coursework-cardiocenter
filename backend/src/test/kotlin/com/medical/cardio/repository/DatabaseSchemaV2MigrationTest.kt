@@ -15,17 +15,20 @@ class DatabaseSchemaV2MigrationTest {
     fun `fresh v2 migration runs once and enforces data constraints`() {
         PostgresTestContainer().use { postgres ->
             val jdbc = JdbcTemplate(postgres.dataSource)
-            val flyway = Flyway.configure()
+            val initial = Flyway.configure()
                 .dataSource(postgres.dataSource)
                 .locations("classpath:db/migration")
+                .target("1")
                 .load()
-
+            assertEquals(1, initial.migrate().migrationsExecuted)
+            jdbc.update("INSERT INTO employees (display_name, login, password_hash) VALUES ('Doctor', 'fixture', 'unused')")
+            val flyway = Flyway.configure().dataSource(postgres.dataSource).load()
             assertEquals(1, flyway.migrate().migrationsExecuted)
-            assertEquals("1", flyway.info().current().version.toString())
+            assertEquals("2", flyway.info().current().version.toString())
             flyway.validate()
             assertEquals(0, flyway.migrate().migrationsExecuted)
             assertEquals(
-                15L,
+                16L,
                 jdbc.queryForObject(
                     """
                     SELECT count(*) FROM information_schema.tables
@@ -36,9 +39,6 @@ class DatabaseSchemaV2MigrationTest {
                 ),
             )
 
-            jdbc.update(
-                "INSERT INTO employees (display_name, login, password_hash) VALUES ('Doctor', 'fixture', 'unused')",
-            )
             jdbc.update(
                 """
                 INSERT INTO patient_imports (imported_by, file_name, template_version, file_sha256)

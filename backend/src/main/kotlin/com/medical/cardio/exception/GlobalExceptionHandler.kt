@@ -1,6 +1,7 @@
 package com.medical.cardio.exception
 
 import com.medical.cardio.dto.FieldErrorDetail
+import com.medical.cardio.service.upload.ImportFileException
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
@@ -72,6 +73,21 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
     fun handleNotFound(): ProblemDetail {
         log.warn("Requested resource not found")
         return ApiProblem.forStatus(HttpStatus.NOT_FOUND)
+    }
+
+    @ExceptionHandler(ImportFileException::class)
+    internal fun handleImportFile(exception: ImportFileException): ProblemDetail {
+        val status = when (exception.code) {
+            "IMPORT_TOO_LARGE" -> HttpStatus.PAYLOAD_TOO_LARGE
+            "IMPORT_UNSUPPORTED_FORMAT" -> HttpStatus.UNSUPPORTED_MEDIA_TYPE
+            "IMPORT_DUPLICATE", "IMPORT_KEY_CONFLICT" -> HttpStatus.CONFLICT
+            "IMPORT_QUEUE_FULL" -> HttpStatus.TOO_MANY_REQUESTS
+            else -> HttpStatus.BAD_REQUEST
+        }
+        return ApiProblem.create(
+            status, "urn:cardiocenter:problem:patient-import", "Запрос импорта отклонён",
+            exception.message.orEmpty(), exception.code,
+        )
     }
 
     @ExceptionHandler(InvalidRefreshTokenException::class)

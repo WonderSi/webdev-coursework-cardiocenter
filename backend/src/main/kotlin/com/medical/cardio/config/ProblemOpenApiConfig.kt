@@ -48,6 +48,8 @@ class ProblemOpenApiConfig {
             Definition(404, "NotFound", "Ресурс не найден", "not-found", "Ресурс не найден", "Запрашиваемый ресурс не найден.", "NOT_FOUND"),
             Definition(405, "MethodNotAllowed", "HTTP-метод не поддерживается", "method-not-allowed", "Метод не поддерживается", "HTTP-метод не поддерживается для этого ресурса.", "METHOD_NOT_ALLOWED"),
             Definition(406, "NotAcceptable", "Формат ответа не поддерживается", "not-acceptable", "Формат ответа не поддерживается", "Запрошенный формат ответа не поддерживается.", "NOT_ACCEPTABLE"),
+            Definition(409, "ImportConflict", "Конфликт загрузки", "patient-import", "Запрос импорта отклонён", "Этот файл уже импортирован.", "IMPORT_DUPLICATE"),
+            Definition(429, "ImportQueueFull", "Очередь импорта заполнена", "patient-import", "Запрос импорта отклонён", "Повторите загрузку позже.", "IMPORT_QUEUE_FULL"),
             Definition(413, "PayloadTooLarge", "Превышен размер файла", "payload-too-large", "Превышен размер файла", "Файл превышает допустимый размер 10 МБ.", "PAYLOAD_TOO_LARGE"),
             Definition(415, "UnsupportedMediaType", "Content-Type не поддерживается", "unsupported-media-type", "Формат запроса не поддерживается", "Проверьте Content-Type запроса.", "UNSUPPORTED_MEDIA_TYPE"),
             Definition(

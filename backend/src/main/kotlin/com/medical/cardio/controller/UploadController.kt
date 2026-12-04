@@ -1,7 +1,8 @@
 package com.medical.cardio.controller
 
-import com.medical.cardio.dto.UploadReport
-import com.medical.cardio.service.UploadService
+import com.medical.cardio.dto.PatientImportJobResponse
+import com.medical.cardio.service.upload.ImportTemplate
+import com.medical.cardio.service.upload.PatientImportService
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
 import io.swagger.v3.oas.annotations.headers.Header
@@ -16,39 +17,70 @@ import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.multipart.MultipartFile
+import java.net.URI
+import java.util.UUID
 
 @Tag(name = "Импорт данных", description = "Загрузка клинического датасета. Доступ DOCTOR и SUPER_ADMIN.")
 @SecurityRequirement(name = "cookieAuth")
 @RestController
 @RequestMapping("/api/admin/upload")
-class UploadController(
-    private val uploadService: UploadService
+internal class UploadController(
+    private val imports: PatientImportService,
+    private val template: ImportTemplate,
 ) {
 
     @Operation(
-        summary = "Импортировать пациентов из файла",
-        description = "Принимает multipart/form-data с полем file: CSV, XLS или XLSX, до 10 МБ. Используйте актуальный шаблон обследований city/region: это не обучающий CSV patients_wide. Некорректные строки пропускаются и перечисляются в отчёте; успешный HTTP-ответ не означает, что сохранены все строки. Прогноз и переобучение автоматически не запускаются."
+        summary = "Поставить файл в очередь импорта",
+        description = "Принимает CSV, XLS или XLSX до 10 МБ. Статус и отчёт доступны по ID задачи. Валидный файл сохраняется целиком."
     )
     @ApiResponses(value = [
-        ApiResponse(responseCode = "200", description = "Отчёт импорта", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "202", description = "Задача поставлена в очередь", useReturnTypeSchema = true),
         ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
         ApiResponse(responseCode = "413", ref = "#/components/responses/PayloadTooLarge"),
+        ApiResponse(responseCode = "415", ref = "#/components/responses/UnsupportedMediaType"),
+        ApiResponse(responseCode = "409", ref = "#/components/responses/ImportConflict"),
+        ApiResponse(responseCode = "429", ref = "#/components/responses/ImportQueueFull"),
         ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
         ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden")
     ])
     @PostMapping(consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
-    fun upload(@Parameter(description = "Файл CSV, XLS или XLSX, до 10 МБ", required = true) @RequestParam("file") file: MultipartFile): ResponseEntity<UploadReport> {
-        validateFile(file)
-        val email = SecurityContextHolder.getContext().authentication.name
-        return ResponseEntity.ok(uploadService.upload(file, email))
+    fun upload(
+        @Parameter(description = "Файл CSV, XLS или XLSX, до 10 МБ", required = true)
+        @RequestParam("file") file: MultipartFile,
+        @Parameter(description = "Кодировка CSV. Поддерживаются UTF-8 по умолчанию и Windows-1251.")
+        @RequestParam(required = false) encoding: String?,
+        @Parameter(description = "Повторный запрос с тем же ключом и файлом возвращает ID существующей задачи.")
+        @RequestHeader(name = "Idempotency-Key", required = false) key: String?,
+    ): ResponseEntity<PatientImportJobResponse> {
+        val result = imports.submit(file, SecurityContextHolder.getContext().authentication.name, encoding, key)
+        return ResponseEntity.accepted().location(URI.create("/api/admin/upload/jobs/${result.jobId}"))
+            .header(HttpHeaders.CACHE_CONTROL, "no-store")
+            .body(result)
     }
 
-    @Operation(summary = "Скачать шаблон импорта", description = "Возвращает patients_template.xlsx для обследований city/region с новым справочником профессий notebook-13-v1. Одна строка — одно обследование. Шаблон не предназначен для переобучения моделей.")
+    @Operation(summary = "Получить статус и отчёт импорта")
+    @ApiResponses(value = [
+        ApiResponse(responseCode = "200", description = "Статус задачи", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound"),
+        ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
+        ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden")
+    ])
+    @GetMapping("/jobs/{id}")
+    fun getJob(@PathVariable id: UUID): ResponseEntity<PatientImportJobResponse> =
+        ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store")
+            .body(imports.get(id, SecurityContextHolder.getContext().authentication.name))
+
+    @Operation(
+        summary = "Скачать шаблон импорта",
+        description = "Одна строка соответствует обследованию. Строки с одинаковым file_patient_key в файле создают одну карточку."
+    )
     @ApiResponses(value = [
         ApiResponse(
             responseCode = "200",
@@ -72,17 +104,10 @@ class UploadController(
     ])
     @GetMapping("/template")
     fun downloadTemplate(): ResponseEntity<ByteArray> {
-        val bytes = uploadService.generateTemplate()
+        val bytes = template.generate()
         return ResponseEntity.ok()
             .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"patients_template.xlsx\"")
             .contentType(MediaType.APPLICATION_OCTET_STREAM)
             .body(bytes)
-    }
-
-    private fun validateFile(file: MultipartFile) {
-        if (file.isEmpty) throw IllegalArgumentException("Файл пустой")
-        val ext = file.originalFilename?.substringAfterLast('.')?.lowercase()
-        if (ext !in setOf("xlsx", "xls", "csv"))
-            throw IllegalArgumentException("Допустимые форматы: .xlsx, .xls, .csv")
     }
 }

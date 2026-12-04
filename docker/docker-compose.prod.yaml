@@ -91,6 +91,9 @@ services:
       LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP: ${LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP:-20}
       LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_LOGIN: ${LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_LOGIN:-5}
       TRUSTED_PROXY_REGEX: ${TRUSTED_PROXY_REGEX:-(?!)}
+      PATIENT_IMPORT_DIRECTORY: /app/import-data
+    volumes:
+      - patient_import_data:/app/import-data
     expose:
       - "8080"
     networks:
@@ -134,6 +137,7 @@ networks:
     driver: bridge
 
 volumes:
+  patient_import_data:
   ml_models:
   postgres_data:
   redis_data:

@@ -18,7 +18,8 @@ FROM eclipse-temurin:21-jre-alpine
 
 WORKDIR /app
 
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup \
+    && mkdir -p /app/import-data && chown appuser:appgroup /app/import-data && chmod 700 /app/import-data
 USER appuser
 
 COPY --from=builder /app/target/*.jar app.jar

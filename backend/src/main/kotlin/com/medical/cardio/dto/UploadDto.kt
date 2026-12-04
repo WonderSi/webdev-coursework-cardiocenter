@@ -3,24 +3,6 @@ package com.medical.cardio.dto
 import io.swagger.v3.oas.annotations.media.Schema
 import java.math.BigDecimal
 
-data class UploadReport(
-    @field:Schema(description = "Количество строк данных в файле", example = "10")
-    val totalRows: Int,
-    @field:Schema(description = "Количество сохранённых строк", example = "9")
-    val savedRows: Int,
-    @field:Schema(description = "Количество пропущенных строк", example = "1")
-    val skippedRows: Int,
-    @field:Schema(description = "Ошибки отдельных строк")
-    val errors: List<RowError>
-)
-
-data class RowError(
-    @field:Schema(description = "Номер строки исходного файла, включая строку заголовка", example = "2")
-    val row: Int,
-    @field:Schema(description = "Причина пропуска строки", example = "Некорректный возраст")
-    val reason: String
-)
-
 data class PatientManualCreateRequest(
     @field:Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "Модель обследования: city или region. Обязательное поле.", allowableValues = ["city", "region"], example = "city")
     val modelKind: String? = null,

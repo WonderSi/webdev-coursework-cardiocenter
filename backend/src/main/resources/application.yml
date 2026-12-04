@@ -23,7 +23,8 @@ spring:
   servlet:
     multipart:
       max-file-size: 10MB
-      max-request-size: 10MB
+      max-request-size: 11MB
+      file-size-threshold: 0B
 
   jackson:
     default-property-inclusion: always
@@ -50,6 +51,9 @@ management:
       show-details: always
 
 app:
+  patient-import:
+    directory: ${PATIENT_IMPORT_DIRECTORY:${user.home}/.cardiocenter/patient-imports}
+
   jwt:
     secret: ${JWT_SECRET}
     expiration-ms: ${JWT_EXPIRATION_MS:900000}
