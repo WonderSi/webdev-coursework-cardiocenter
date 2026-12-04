@@ -54,7 +54,7 @@ class OpenApiDocumentationTest {
 
     @MockitoBean lateinit var adminService: AdminService
     @MockitoBean lateinit var dashboardService: DashboardService
-    @MockitoBean private lateinit var examinationService: ExaminationService
+    @MockitoBean private lateinit var patientService: PatientService
     @MockitoBean private lateinit var importService: PatientImportService
     @MockitoBean private lateinit var importTemplate: ImportTemplate
     @MockitoBean lateinit var retrainService: RetrainService
@@ -87,7 +87,7 @@ class OpenApiDocumentationTest {
                 assertEquals(protected, operation.path("security").any { it.has("cookieAuth") }, path)
             }
         }
-        assertEquals(19, operationCount)
+        assertEquals(20, operationCount)
         assertTrue(paths.path("/api/admin/dataset/schema").has("get"))
         assertTrue(paths.path("/api/admin/retrain").path("post")
             .path("requestBody").path("content").has("multipart/form-data"))
@@ -138,6 +138,10 @@ class OpenApiDocumentationTest {
         assertEquals(importJobResponse, paths.path("/api/admin/upload/jobs/{id}").path("get")
             .at("/responses/200/content/application~1json/schema/\$ref").asText())
         val manualExamination = paths.path("/api/admin/patients").path("post")
+        val createCard = paths.path("/api/admin/patients/cards").path("post")
+        assertFalse(createCard.has("requestBody"))
+        assertEquals("#/components/schemas/PatientCardResponse",
+            createCard.at("/responses/201/content/application~1json/schema/\$ref").asText())
         assertEquals("#/components/responses/NotFound", manualExamination.at("/responses/404/\$ref").asText())
         val examinationSchema = document.at("/components/schemas/ManualExaminationRequest")
         assertTrue(examinationSchema.path("required").any { it.asText() == "patientCode" })

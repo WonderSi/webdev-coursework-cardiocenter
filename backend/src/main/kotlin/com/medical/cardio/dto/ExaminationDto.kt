@@ -3,6 +3,11 @@ package com.medical.cardio.dto
 import io.swagger.v3.oas.annotations.media.Schema
 import java.math.BigDecimal
 
+data class PatientCardResponse(
+    @field:Schema(description = "Постоянный код карточки пациента", example = "P-17")
+    val patientCode: String,
+)
+
 data class ManualExaminationRequest(
     @field:Schema(description = "Код существующей карточки", example = "P-17", requiredMode = Schema.RequiredMode.REQUIRED)
     val patientCode: String? = null,

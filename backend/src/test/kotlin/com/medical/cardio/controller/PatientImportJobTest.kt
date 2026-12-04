@@ -6,7 +6,8 @@ import com.medical.cardio.entity.EmployeeEntity
 import com.medical.cardio.entity.EmployeePermission
 import com.medical.cardio.repository.ExaminationRepository
 import com.medical.cardio.repository.EmployeeRepository
-import com.medical.cardio.service.ExaminationService
+import com.medical.cardio.repository.PatientCardRepository
+import com.medical.cardio.service.PatientService
 import com.medical.cardio.service.upload.ImportJobRepository
 import com.medical.cardio.service.upload.ImportStorage
 import com.medical.cardio.service.upload.ImportTemplate
@@ -49,6 +50,7 @@ import java.nio.file.Files
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 
 @SpringBootTest(classes = [EmployeeAuthIntegrationTest.AuthTestConfiguration::class, PatientImportJobTest.ImportComponents::class])
@@ -76,14 +78,56 @@ class PatientImportJobTest : BaseIntegrationTest() {
 
     @AfterEach
     fun cleanUp() {
-        jdbc.update("DELETE FROM examinations USING patients WHERE examinations.patient_id = patients.id AND patients.import_id IS NOT NULL")
-        jdbc.update("DELETE FROM patients WHERE import_id IS NOT NULL")
+        jdbc.update("""
+            DELETE FROM examinations USING patients, employees
+            WHERE examinations.patient_id = patients.id AND patients.created_by = employees.id
+              AND employees.login LIKE 'import-%@example.invalid'
+        """.trimIndent())
+        jdbc.update("""
+            DELETE FROM patients USING employees
+            WHERE patients.created_by = employees.id AND employees.login LIKE 'import-%@example.invalid'
+        """.trimIndent())
         jdbc.update("DELETE FROM patient_import_jobs")
         jdbc.update("DELETE FROM patient_imports")
         jdbc.update("DELETE FROM employee_sessions WHERE employee_id IN (SELECT id FROM employees WHERE login LIKE 'import-%@example.invalid')")
         jdbc.update("DELETE FROM employee_permissions WHERE employee_id IN (SELECT id FROM employees WHERE login LIKE 'import-%@example.invalid')")
         jdbc.update("DELETE FROM employees WHERE login LIKE 'import-%@example.invalid'")
         Files.newDirectoryStream(directory, "import-*").use { files -> files.forEach { Files.deleteIfExists(it) } }
+    }
+
+    @Test
+    fun `employee can create an empty patient card and append examinations to it`() {
+        mvc.post("/api/admin/patients/cards").andExpect { status { isUnauthorized() } }
+        mvc.post("/api/admin/patients/cards") { cookie(owner) }.andExpect { status { isForbidden() } }
+        assertCounts(0, 0, 0)
+
+        val importedCode = importCard()
+        val editor = login("import-editor@example.invalid", EmployeePermission.EDIT_PATIENTS)
+        val response = mvc.post("/api/admin/patients/cards") { cookie(editor) }
+            .andExpect { status { isCreated() } }.andReturn().response
+        val createdCode = json.readTree(response.contentAsByteArray).path("patientCode").asText()
+        assertNotEquals(importedCode, createdCode)
+        assertCounts(1, 2, 1)
+
+        val card = jdbc.queryForMap("""
+            SELECT patient.id, patient.import_id, patient.file_patient_key, employee.login
+            FROM patients patient JOIN employees employee ON employee.id = patient.created_by
+            WHERE patient.patient_code = ?
+        """.trimIndent(), createdCode)
+        assertEquals("P-${card["id"]}", createdCode)
+        assertEquals("import-editor@example.invalid", card["login"])
+        assertEquals(null, card["import_id"])
+        assertEquals(null, card["file_patient_key"])
+
+        for (date in listOf("2026-04-04", "2026-05-01")) {
+            manualExamination(createdCode, mapOf("examinationDate" to date), editor)
+                .andExpect { status { isOk() } }
+        }
+        assertEquals(2L, jdbc.queryForObject(
+            "SELECT count(*) FROM examinations WHERE patient_id = ? AND import_id IS NULL",
+            Long::class.java, card["id"],
+        ))
+        assertCounts(1, 2, 3)
     }
 
     @Test
@@ -350,7 +394,7 @@ class PatientImportJobTest : BaseIntegrationTest() {
     @TestConfiguration(proxyBeanMethods = false)
     @Import(UploadController::class, PatientImportService::class, ImportJobRepository::class, ImportStorage::class,
         ImportTemplate::class, PatientImportWriter::class, PatientImportWorker::class, PatientController::class,
-        ExaminationService::class, ExaminationRepository::class)
+        PatientService::class, PatientCardRepository::class, ExaminationRepository::class)
     class ImportComponents
 
     companion object {

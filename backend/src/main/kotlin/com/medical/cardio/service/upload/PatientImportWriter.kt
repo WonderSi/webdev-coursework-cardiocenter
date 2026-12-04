@@ -3,6 +3,7 @@ package com.medical.cardio.service.upload
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.medical.cardio.dto.PatientImportReport
 import com.medical.cardio.repository.ExaminationRepository
+import com.medical.cardio.repository.PatientCardRepository
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.stereotype.Service
@@ -13,6 +14,7 @@ import java.nio.file.Path
 @Service
 internal class PatientImportWriter(
     private val jdbc: JdbcTemplate,
+    private val cards: PatientCardRepository,
     private val examinations: ExaminationRepository,
     private val jobs: ImportJobRepository,
     private val json: ObjectMapper,
@@ -36,7 +38,7 @@ internal class PatientImportWriter(
             lines.map { json.readValue(it, ImportObservation::class.java) }
                 .chunked(ImportLimits.BATCH_SIZE)
                 .forEach { batch ->
-                    insertPatients(batch, importId, job.owner)
+                    cards.insertImported(batch.map { it.key }, importId, job.owner)
                     examinations.insertImported(batch, importId, job.owner)
                     saved += batch.size
                 }
@@ -44,17 +46,5 @@ internal class PatientImportWriter(
         check(saved == rowCount)
         check(jobs.finish(job, PatientImportReport("IMPORT_COMPLETED", "Файл импортирован.", saved, saved), importId))
         return true
-    }
-
-    private fun insertPatients(rows: List<ImportObservation>, importId: Long, owner: Long) {
-        jdbc.batchUpdate(
-            """
-            INSERT INTO patients (id, patient_code, import_id, file_patient_key, created_by)
-            SELECT patient_id, 'P-' || patient_id, ?, ?, ?
-            FROM (SELECT nextval(pg_get_serial_sequence('patients', 'id')) AS patient_id) identity
-            ON CONFLICT (import_id, file_patient_key) DO NOTHING
-            """.trimIndent(),
-            rows.map { it.key }.distinct().map { key -> arrayOf<Any?>(importId, key, owner) },
-        )
     }
 }

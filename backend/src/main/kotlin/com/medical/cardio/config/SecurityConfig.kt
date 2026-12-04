@@ -121,7 +121,7 @@ class SecurityConfig(
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.IMPORT_PATIENTS.name)
             auth.requestMatchers(HttpMethod.GET, "/api/admin/upload/template", "/api/admin/upload/jobs/*")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.IMPORT_PATIENTS.name)
-            auth.requestMatchers(HttpMethod.POST, "/api/admin/patients")
+            auth.requestMatchers(HttpMethod.POST, "/api/admin/patients", "/api/admin/patients/cards")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.EDIT_PATIENTS.name)
             auth.requestMatchers(HttpMethod.POST, "/api/admin/retrain")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.RETRAIN_MODELS.name)

@@ -2,6 +2,7 @@ package com.medical.cardio.service
 
 import com.medical.cardio.dto.ManualExaminationRequest
 import com.medical.cardio.repository.ExaminationRepository
+import com.medical.cardio.repository.PatientCardRepository
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.cache.CacheManager
@@ -9,10 +10,14 @@ import org.springframework.stereotype.Service
 import java.math.BigDecimal
 
 @Service
-internal class ExaminationService(
+internal class PatientService(
+    private val cards: PatientCardRepository,
     private val examinations: ExaminationRepository,
     private val caches: ObjectProvider<CacheManager>,
 ) {
+    fun createCard(login: String): String =
+        cards.insertManual(login) ?: throw NoSuchElementException("Employee not found")
+
     fun append(request: ManualExaminationRequest, login: String) {
         val code = request.patientCode?.trim().orEmpty()
         if (code.length !in 1..100 || code.any { it.isISOControl() }) {
@@ -65,6 +70,6 @@ internal class ExaminationService(
     }
 
     private companion object {
-        val log = LoggerFactory.getLogger(ExaminationService::class.java)
+        val log = LoggerFactory.getLogger(PatientService::class.java)
     }
 }
