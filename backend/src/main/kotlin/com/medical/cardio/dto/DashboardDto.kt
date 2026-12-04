@@ -30,8 +30,3 @@ data class DashboardLabCoverage(
     val missingCount: Long,
     val percent: Double
 )
-
-interface DiagnosisCountRaw {
-    fun getName(): String
-    fun getCount(): Long
-}

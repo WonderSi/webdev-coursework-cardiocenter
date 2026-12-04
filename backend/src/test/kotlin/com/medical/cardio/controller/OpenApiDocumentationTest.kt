@@ -3,7 +3,6 @@ package com.medical.cardio.controller
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.medical.cardio.config.OpenApiConfig
 import com.medical.cardio.config.ProblemOpenApiConfig
-import com.medical.cardio.repository.GlossaryRepository
 import com.medical.cardio.security.AuthCookieService
 import com.medical.cardio.service.*
 import com.medical.cardio.service.upload.ImportTemplate
@@ -59,7 +58,6 @@ class OpenApiDocumentationTest {
     @MockitoBean private lateinit var importTemplate: ImportTemplate
     @MockitoBean lateinit var retrainService: RetrainService
     @MockitoBean lateinit var surveyService: SurveyService
-    @MockitoBean lateinit var glossaryRepository: GlossaryRepository
     @MockitoBean lateinit var authService: AuthService
     @MockitoBean lateinit var authCookieService: AuthCookieService
     @MockitoBean lateinit var loginRateLimitService: LoginRateLimitService

@@ -1,10 +1,9 @@
 package com.medical.cardio.controller
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.medical.cardio.entity.AdminUserEntity
-import com.medical.cardio.repository.AdminUserRepository
-import com.medical.cardio.repository.RefreshTokenRepository
-import com.medical.cardio.service.RefreshTokenService
+import com.medical.cardio.entity.EmployeeEntity
+import com.medical.cardio.repository.EmployeeRepository
+import com.medical.cardio.repository.EmployeeSessionRepository
 import com.medical.cardio.support.ControllerTestBase
 import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Keys
@@ -27,35 +26,34 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post 
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.*
 import java.net.HttpCookie
 import java.security.MessageDigest
-import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.Date
 import java.util.HexFormat
 
 class LogoutControllerTest : ControllerTestBase() {
-    @Autowired private lateinit var users: AdminUserRepository
-    @Autowired private lateinit var tokens: RefreshTokenRepository
-    @Autowired private lateinit var refreshTokenService: RefreshTokenService
+    @Autowired private lateinit var users: EmployeeRepository
+    @Autowired private lateinit var tokens: EmployeeSessionRepository
     @Autowired private lateinit var passwordEncoder: PasswordEncoder
     @Autowired private lateinit var objectMapper: ObjectMapper
     @Value("\${app.jwt.secret}") private lateinit var jwtSecret: String
 
-    private lateinit var user: AdminUserEntity
-    private var otherUser: AdminUserEntity? = null
+    private lateinit var user: EmployeeEntity
+    private var otherUser: EmployeeEntity? = null
 
     @BeforeEach
     fun setUp() {
-        user = users.save(AdminUserEntity(
-            email = "logout-test@cardio.test",
+        user = users.save(EmployeeEntity(
+            displayName = "Test Doctor",
+            login = "logout-test@cardio.test",
             passwordHash = passwordEncoder.encode("TestPassword@2000")
         ))
     }
 
     @AfterEach
     fun tearDown() {
-        otherUser?.let { users.deleteById(it.id) }
-        users.deleteById(user.id)
+        otherUser?.let(::deleteEmployee)
+        deleteEmployee(user)
     }
 
     @ParameterizedTest
@@ -63,7 +61,7 @@ class LogoutControllerTest : ControllerTestBase() {
     fun `logout revokes current session clears cookies and can be repeated`(rememberMe: Boolean) {
         val loginCookies = login(rememberMe)
         val rawToken = loginCookies.getValue("refresh_token").value
-        val sessionBefore = tokens.findByTokenHash(sha256(rawToken))!!
+        val sessionBefore = tokens.findByRefreshTokenHash(sha256(rawToken))!!
         val count = tokens.count()
         val csrf = csrf()
         val before = Instant.now().minusMillis(1)
@@ -75,17 +73,17 @@ class LogoutControllerTest : ControllerTestBase() {
 
         val after = Instant.now().plusMillis(1)
         assertClearedCookies(response)
-        val sessionAfter = tokens.findByTokenHash(sha256(rawToken))!!
-        val firstRevocation = requireNotNull(sessionAfter.revokedDate)
+        val sessionAfter = tokens.findByRefreshTokenHash(sha256(rawToken))!!
+        val firstRevocation = requireNotNull(sessionAfter.revokedAt)
         assertTrue(firstRevocation >= before && firstRevocation <= after)
         assertEquals(sessionBefore.id, sessionAfter.id)
-        assertEquals(sessionBefore.expiresDate, sessionAfter.expiresDate)
+        assertEquals(sessionBefore.expiresAt, sessionAfter.expiresAt)
         assertEquals(count, tokens.count())
 
         val repeated = mockMvc.perform(logoutRequest(rawToken, csrf))
             .andExpect(status().isOk()).andReturn().response
         assertClearedCookies(repeated)
-        assertEquals(firstRevocation, tokens.findByTokenHash(sha256(rawToken))!!.revokedDate)
+        assertEquals(firstRevocation, tokens.findByRefreshTokenHash(sha256(rawToken))!!.revokedAt)
         mockMvc.perform(authRequest("/api/auth/refresh", rawToken, csrf))
             .andExpect(status().isUnauthorized())
             .andExpect(jsonPath("$.code").value("REFRESH_TOKEN_INVALID"))
@@ -112,12 +110,15 @@ class LogoutControllerTest : ControllerTestBase() {
     @ParameterizedTest
     @ValueSource(strings = ["expired", "revoked", "blocked"])
     fun `unusable sessions can still be logged out`(state: String) {
-        val issued = refreshTokenService.issueToken(user, Duration.ofDays(1))
-        val session = tokens.findByTokenHash(sha256(issued.rawToken))!!
-        val oldRevocation = Instant.parse("2026-11-01T10:00:00Z")
+        val issued = issueSession(user).refreshToken
+        val session = tokens.findByRefreshTokenHash(sha256(issued.rawToken))!!
+        val oldRevocation = session.createdAt
         when (state) {
-            "expired" -> { session.expiresDate = Instant.now().minusSeconds(1); tokens.save(session) }
-            "revoked" -> { session.revokedDate = oldRevocation; tokens.save(session) }
+            "expired" -> fixtureJdbc.update(
+                "UPDATE employee_sessions SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE id = ?",
+                session.id,
+            )
+            "revoked" -> fixtureJdbc.update("UPDATE employee_sessions SET revoked_at = created_at WHERE id = ?", session.id)
             "blocked" -> { user.isBlocked = true; users.save(user) }
         }
 
@@ -125,15 +126,15 @@ class LogoutControllerTest : ControllerTestBase() {
             .andExpect(status().isOk()).andReturn().response
 
         assertClearedCookies(response)
-        val stored = tokens.findByTokenHash(sha256(issued.rawToken))!!
-        assertNotNull(stored.revokedDate)
-        if (state == "revoked") assertEquals(oldRevocation, stored.revokedDate)
+        val stored = tokens.findByRefreshTokenHash(sha256(issued.rawToken))!!
+        assertNotNull(stored.revokedAt)
+        if (state == "revoked") assertEquals(oldRevocation, stored.revokedAt)
     }
 
     @ParameterizedTest
     @ValueSource(strings = ["missing", "expired", "invalid"])
     fun `logout does not require a valid access cookie`(state: String) {
-        val issued = refreshTokenService.issueToken(user, Duration.ofDays(1))
+        val issued = issueSession(user).refreshToken
         val staleAccess = when (state) {
             "expired" -> expiredAccess()
             "invalid" -> "broken-access-token"
@@ -143,31 +144,31 @@ class LogoutControllerTest : ControllerTestBase() {
         mockMvc.perform(logoutRequest(issued.rawToken, csrf(staleAccess), staleAccess))
             .andExpect(status().isOk())
 
-        assertNotNull(tokens.findByTokenHash(sha256(issued.rawToken))!!.revokedDate)
+        assertNotNull(tokens.findByRefreshTokenHash(sha256(issued.rawToken))!!.revokedAt)
     }
 
     @Test
     fun `logout preserves other sessions of the same user and another user`() {
-        val current = refreshTokenService.issueToken(user, Duration.ofDays(1))
-        val anotherSession = refreshTokenService.issueToken(user, Duration.ofDays(1))
-        val foreignUser = users.save(AdminUserEntity(email = "other-logout@cardio.test", passwordHash = "test-hash"))
+        val current = issueSession(user).refreshToken
+        val anotherSession = issueSession(user).refreshToken
+        val foreignUser = users.save(EmployeeEntity(displayName = "Other Doctor", login = "other-logout@cardio.test", passwordHash = "test-hash"))
         otherUser = foreignUser
-        val foreignSession = refreshTokenService.issueToken(foreignUser, Duration.ofDays(1))
+        val foreignSession = issueSession(foreignUser).refreshToken
         val csrf = csrf()
 
         mockMvc.perform(logoutRequest(current.rawToken, csrf)).andExpect(status().isOk())
 
-        assertNotNull(tokens.findByTokenHash(sha256(current.rawToken))!!.revokedDate)
-        assertNull(tokens.findByTokenHash(sha256(anotherSession.rawToken))!!.revokedDate)
-        assertNull(tokens.findByTokenHash(sha256(foreignSession.rawToken))!!.revokedDate)
+        assertNotNull(tokens.findByRefreshTokenHash(sha256(current.rawToken))!!.revokedAt)
+        assertNull(tokens.findByRefreshTokenHash(sha256(anotherSession.rawToken))!!.revokedAt)
+        assertNull(tokens.findByRefreshTokenHash(sha256(foreignSession.rawToken))!!.revokedAt)
         mockMvc.perform(authRequest("/api/auth/refresh", anotherSession.rawToken, csrf))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(user.email))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(user.login))
         mockMvc.perform(authRequest("/api/auth/refresh", foreignSession.rawToken, csrf))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(foreignUser.email))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(foreignUser.login))
     }
 
     @Test
-    fun `logout clears browser access while a copied JWT retains its original lifetime`() {
+    fun `logout immediately revokes an already issued access token`() {
         val loginCookies = login(false)
         val copiedAccess = loginCookies.getValue("access_token").value
         val rawToken = loginCookies.getValue("refresh_token").value
@@ -176,13 +177,13 @@ class LogoutControllerTest : ControllerTestBase() {
 
         mockMvc.get("/api/auth/me").andExpect { status { isUnauthorized() } }
         mockMvc.get("/api/auth/me") { cookie(Cookie("access_token", copiedAccess)) }
-            .andExpect { status { isOk() } }
+            .andExpect { status { isUnauthorized() } }
     }
 
     @ParameterizedTest
     @ValueSource(strings = ["missing", "wrong", "mismatched"])
     fun `csrf failure does not revoke the session or clear authentication cookies`(state: String) {
-        val issued = refreshTokenService.issueToken(user, Duration.ofDays(1))
+        val issued = issueSession(user).refreshToken
         val csrf = csrf()
         val request = postRequest("/api/auth/logout").cookie(Cookie("refresh_token", issued.rawToken))
         when (state) {
@@ -197,7 +198,7 @@ class LogoutControllerTest : ControllerTestBase() {
             .andExpect(jsonPath("$.instance").value("/api/auth/logout"))
             .andReturn().response
 
-        assertNull(tokens.findByTokenHash(sha256(issued.rawToken))!!.revokedDate)
+        assertNull(tokens.findByRefreshTokenHash(sha256(issued.rawToken))!!.revokedAt)
         assertTrue(response.getHeaders("Set-Cookie").none {
             it.startsWith("access_token=") || it.startsWith("refresh_token=")
         })
@@ -243,7 +244,7 @@ class LogoutControllerTest : ControllerTestBase() {
     private fun login(rememberMe: Boolean): Map<String, HttpCookie> {
         val response = mockMvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
-            content = """{"email":"${user.email}","password":"TestPassword@2000","rememberMe":$rememberMe}"""
+            content = """{"email":"${user.login}","password":"TestPassword@2000","rememberMe":$rememberMe}"""
         }.andExpect { status { isOk() } }.andReturn().response
         return responseCookies(response)
     }
@@ -255,7 +256,7 @@ class LogoutControllerTest : ControllerTestBase() {
         }
 
     private fun expiredAccess(): String = Jwts.builder()
-        .subject(user.email)
+        .subject(user.login)
         .issuedAt(Date(System.currentTimeMillis() - 3_600_000))
         .expiration(Date(System.currentTimeMillis() - 60_000))
         .signWith(Keys.hmacShaKeyFor(Base64.getDecoder().decode(jwtSecret)))

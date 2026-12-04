@@ -1,28 +1,36 @@
 package com.medical.cardio.controller
 
-import com.medical.cardio.entity.AdminSection
-import com.medical.cardio.entity.AdminUserEntity
+import com.medical.cardio.entity.EmployeePermission
+import com.medical.cardio.entity.EmployeeEntity
 import com.medical.cardio.entity.Role
-import com.medical.cardio.repository.AdminUserRepository
+import com.medical.cardio.repository.DashboardRepository
+import com.medical.cardio.repository.EmployeeRepository
 import com.medical.cardio.support.ControllerTestBase
+import com.medical.cardio.support.givenTotals
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.test.web.servlet.get
 
 class DashboardControllerTest : ControllerTestBase() {
-    @Autowired private lateinit var users: AdminUserRepository
-    private lateinit var user: AdminUserEntity
+    @Autowired private lateinit var users: EmployeeRepository
+    @MockitoBean private lateinit var dashboard: DashboardRepository
+    private lateinit var user: EmployeeEntity
 
     @BeforeEach
     fun createUser() {
-        user = users.save(AdminUserEntity(email = "dashboard-http@test.invalid", passwordHash = "unused-test-hash",
-            allowedSections = mutableSetOf(AdminSection.DASHBOARDS)))
+        dashboard.givenTotals("city")
+        dashboard.givenTotals("region")
+        user = users.save(EmployeeEntity(
+            displayName = "Test Doctor", login = "dashboard-http@test.invalid", passwordHash = "unused-test-hash",
+            permissions = mutableSetOf(EmployeePermission.VIEW_ANALYTICS),
+        ))
     }
 
     @AfterEach
-    fun deleteUser() { users.deleteById(user.id) }
+    fun deleteUser() { deleteEmployee(user) }
 
     @Test
     fun `doctor gets new observation contract with default city`() {
@@ -58,10 +66,13 @@ class DashboardControllerTest : ControllerTestBase() {
 
     @Test
     fun `super admin does not need explicit dashboard grant`() {
-        val admin = users.save(AdminUserEntity(email = "dashboard-super@test.invalid", passwordHash = "unused-test-hash", role = Role.SUPER_ADMIN))
+        val admin = users.save(EmployeeEntity(
+            displayName = "Test Super Admin", login = "dashboard-super@test.invalid",
+            passwordHash = "unused-test-hash", role = Role.SUPER_ADMIN,
+        ))
         try {
             mockMvc.get("/api/admin/dashboard?modelKind=region") { cookie(authCookie(admin)) }
                 .andExpect { status { isOk() } }
-        } finally { users.deleteById(admin.id) }
+        } finally { deleteEmployee(admin) }
     }
 }

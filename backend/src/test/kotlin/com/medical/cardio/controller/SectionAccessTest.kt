@@ -2,14 +2,11 @@ package com.medical.cardio.controller
 
 import com.medical.cardio.entity.EmployeePermission
 import com.medical.cardio.entity.EmployeeEntity
+import com.medical.cardio.repository.DashboardRepository
 import com.medical.cardio.repository.EmployeeRepository
 import com.medical.cardio.service.AdminService
-import com.medical.cardio.service.EmployeeSessionService
 import com.medical.cardio.support.ControllerTestBase
-import jakarta.servlet.http.Cookie
-import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.security.core.userdetails.User
-import java.time.Duration
+import com.medical.cardio.support.givenTotals
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -17,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.test.context.TestPropertySource
+import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.post
 import org.springframework.test.web.servlet.multipart
@@ -25,26 +23,19 @@ import org.springframework.test.web.servlet.multipart
 class SectionAccessTest : ControllerTestBase() {
     @Autowired private lateinit var users: EmployeeRepository
     @Autowired private lateinit var adminService: AdminService
-    @Autowired private lateinit var sessionService: EmployeeSessionService
-    @Autowired private lateinit var jdbc: JdbcTemplate
+    @MockitoBean private lateinit var dashboard: DashboardRepository
     private lateinit var doctor: EmployeeEntity
 
     @BeforeEach
     fun createDoctor() {
+        dashboard.givenTotals("city")
         doctor = users.saveAndFlush(EmployeeEntity(
             displayName = "Test Doctor", login = "section-access@cardio.test", passwordHash = "unused-test-hash"))
     }
 
     @AfterEach
     fun deleteDoctor() {
-        jdbc.update("DELETE FROM employee_sessions WHERE employee_id = ?", doctor.id)
-        users.deleteById(doctor.id)
-    }
-
-    private fun authCookie(employee: EmployeeEntity): Cookie {
-        val session = sessionService.issue(employee, Duration.ofMinutes(5))
-        val user = User.withUsername(employee.login).password(employee.passwordHash).roles("DOCTOR").build()
-        return Cookie("access_token", jwtService.generateToken(user, session.sessionId))
+        deleteEmployee(doctor)
     }
 
     @ParameterizedTest

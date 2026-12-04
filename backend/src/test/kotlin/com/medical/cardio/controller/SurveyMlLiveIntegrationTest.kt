@@ -2,12 +2,10 @@ package com.medical.cardio.controller
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.medical.cardio.exception.GlobalExceptionHandler
-import com.medical.cardio.repository.GlossaryRepository
 import com.medical.cardio.service.MlClient
 import com.medical.cardio.service.SurveyService
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
-import org.mockito.kotlin.mock
 import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.post
 import org.springframework.test.web.servlet.setup.MockMvcBuilders
@@ -20,7 +18,7 @@ class SurveyMlLiveIntegrationTest {
     fun `public survey returns predictions from both real ML models`() {
         val client = MlClient(WebClient.builder(), System.getenv("ML_INTEGRATION_URL"))
         val mvc = MockMvcBuilders.standaloneSetup(
-            SurveyController(SurveyService(client), mock<GlossaryRepository>())
+            SurveyController(SurveyService(client))
         ).setControllerAdvice(GlobalExceptionHandler()).build()
         val mapper = jacksonObjectMapper()
         for ((kind, year) in listOf("city" to 2021, "region" to null)) {

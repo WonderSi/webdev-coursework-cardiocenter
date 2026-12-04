@@ -1,10 +1,11 @@
 package com.medical.cardio.controller
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.medical.cardio.entity.AdminUserEntity
+import com.medical.cardio.entity.EmployeeEntity
+import com.medical.cardio.entity.EmployeePermission
 import com.medical.cardio.entity.Role
-import com.medical.cardio.repository.AdminUserRepository
-import com.medical.cardio.repository.RefreshTokenRepository
+import com.medical.cardio.repository.EmployeeRepository
+import com.medical.cardio.repository.EmployeeSessionRepository
 import com.medical.cardio.support.ControllerTestBase
 import com.medical.cardio.dto.LoginRequest
 import com.medical.cardio.service.LoginAttemptCounterResult
@@ -40,13 +41,13 @@ import java.util.HexFormat
 class AuthControllerTest : ControllerTestBase() {
 
     @Autowired
-    private lateinit var adminUserRepository: AdminUserRepository
+    private lateinit var employeeRepository: EmployeeRepository
 
     @Autowired
     private lateinit var passwordEncoder: PasswordEncoder
 
     @Autowired
-    private lateinit var refreshTokenRepository: RefreshTokenRepository
+    private lateinit var employeeSessionRepository: EmployeeSessionRepository
 
     @Autowired
     private lateinit var objectMapper: ObjectMapper
@@ -54,28 +55,29 @@ class AuthControllerTest : ControllerTestBase() {
     @Autowired
     private lateinit var loginAttemptCounter: RedisLoginAttemptCounter
 
-    private lateinit var testUser: AdminUserEntity
+    private lateinit var testUser: EmployeeEntity
 
     @BeforeEach
     fun setUp() {
-        testUser = adminUserRepository.save(
-            AdminUserEntity(
-                email = "auth-test@cardio.ru",
+        testUser = employeeRepository.save(
+            EmployeeEntity(
+                displayName = "Test Doctor",
+                login = "auth-test@cardio.ru",
                 passwordHash = passwordEncoder.encode("ValidPass@2000"),
                 role = Role.DOCTOR,
-                allowedSections = mutableSetOf(com.medical.cardio.entity.AdminSection.UPLOAD_DATA)
+                permissions = mutableSetOf(EmployeePermission.IMPORT_PATIENTS)
             )
         )
     }
 
     @AfterEach
     fun tearDown() {
-        adminUserRepository.delete(testUser)
+        deleteEmployee(testUser)
     }
 
     @Test
     fun `login with valid credentials returns session cookies and saves one day refresh session`() {
-        val sessionCount = refreshTokenRepository.count()
+        val sessionCount = employeeSessionRepository.count()
         val response = mockMvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
             content = """{"email":"auth-test@cardio.ru","password":"ValidPass@2000"}"""
@@ -83,7 +85,7 @@ class AuthControllerTest : ControllerTestBase() {
             status { isOk() }
             jsonPath("$.email") { value("auth-test@cardio.ru") }
             jsonPath("$.role") { value("ROLE_DOCTOR") }
-            jsonPath("$.allowedSections[0]") { value("UPLOAD_DATA") }
+            jsonPath("$.permissions[0]") { value("IMPORT_PATIENTS") }
             jsonPath("$.accessToken") { doesNotExist() }
             jsonPath("$.refreshToken") { doesNotExist() }
             header { exists("Set-Cookie") }
@@ -95,7 +97,7 @@ class AuthControllerTest : ControllerTestBase() {
         assertEquals(-1L, cookies.getValue("refresh_token").maxAge)
         assertCookieAttributes(response, cookies)
         assertRefreshSession(cookies.getValue("refresh_token").value, Duration.ofDays(1))
-        assertEquals(sessionCount + 1, refreshTokenRepository.count())
+        assertEquals(sessionCount + 1, employeeSessionRepository.count())
     }
 
     @ParameterizedTest
@@ -119,7 +121,7 @@ class AuthControllerTest : ControllerTestBase() {
 
     @Test
     fun `login with wrong password returns 401`() {
-        val sessionCount = refreshTokenRepository.count()
+        val sessionCount = employeeSessionRepository.count()
         mockMvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
             content = """{"email":"auth-test@cardio.ru","password":"WrongPassword"}"""
@@ -127,7 +129,7 @@ class AuthControllerTest : ControllerTestBase() {
             status { isUnauthorized() }
             header { doesNotExist("Set-Cookie") }
         }
-        assertEquals(sessionCount, refreshTokenRepository.count())
+        assertEquals(sessionCount, employeeSessionRepository.count())
     }
 
     @Test
@@ -152,7 +154,7 @@ class AuthControllerTest : ControllerTestBase() {
                 LoginAttemptCounterResult(5L, 60000L),
                 LoginAttemptCounterResult(6L, 60000L),
             )
-        val sessionCount = refreshTokenRepository.count()
+        val sessionCount = employeeSessionRepository.count()
         val content = objectMapper.writeValueAsString(LoginRequest(email = email, password = "WrongPassword"))
 
         repeat(5) {
@@ -179,7 +181,7 @@ class AuthControllerTest : ControllerTestBase() {
             jsonPath("$.code") { value("LOGIN_RATE_LIMIT_EXCEEDED") }
             jsonPath("$.detail") { value("Повторите попытку позже") }
         }
-        assertEquals(sessionCount, refreshTokenRepository.count())
+        assertEquals(sessionCount, employeeSessionRepository.count())
     }
 
     @ParameterizedTest
@@ -187,7 +189,7 @@ class AuthControllerTest : ControllerTestBase() {
     fun `exceeded limits reject valid credentials without creating a session`(counterType: String, attempts: Long) {
         given(loginAttemptCounter.increment(argThat { startsWith("auth:login:$counterType:") }, any()))
             .willReturn(LoginAttemptCounterResult(attempts, 1001L))
-        val sessionCount = refreshTokenRepository.count()
+        val sessionCount = employeeSessionRepository.count()
 
         mockMvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
@@ -201,7 +203,7 @@ class AuthControllerTest : ControllerTestBase() {
             }
             jsonPath("$.code") { value("LOGIN_RATE_LIMIT_EXCEEDED") }
         }
-        assertEquals(sessionCount, refreshTokenRepository.count())
+        assertEquals(sessionCount, employeeSessionRepository.count())
     }
 
     @ParameterizedTest
@@ -217,7 +219,7 @@ class AuthControllerTest : ControllerTestBase() {
         }
         given(loginAttemptCounter.increment(argThat { startsWith("auth:login:$counterType:") }, any()))
             .willThrow(cause)
-        val sessionCount = refreshTokenRepository.count()
+        val sessionCount = employeeSessionRepository.count()
 
         mockMvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
@@ -232,7 +234,7 @@ class AuthControllerTest : ControllerTestBase() {
             jsonPath("$.code") { value("SERVICE_UNAVAILABLE") }
             jsonPath("$.detail") { value("Сервис временно не может выполнить запрос.") }
         }
-        assertEquals(sessionCount, refreshTokenRepository.count())
+        assertEquals(sessionCount, employeeSessionRepository.count())
     }
 
     @Test
@@ -276,7 +278,7 @@ class AuthControllerTest : ControllerTestBase() {
 
     @Test
     fun `login with non-existent email returns 401`() {
-        val sessionCount = refreshTokenRepository.count()
+        val sessionCount = employeeSessionRepository.count()
         mockMvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
             content = """{"email":"nobody@cardio.ru","password":"ValidPass@2000"}"""
@@ -284,12 +286,12 @@ class AuthControllerTest : ControllerTestBase() {
             status { isUnauthorized() }
             header { doesNotExist("Set-Cookie") }
         }
-        assertEquals(sessionCount, refreshTokenRepository.count())
+        assertEquals(sessionCount, employeeSessionRepository.count())
     }
 
     @Test
-    fun `login with rememberMe persists fifteen minute access and thirty day refresh cookies`() {
-        val sessionCount = refreshTokenRepository.count()
+    fun `login accepts rememberMe and keeps session cookies with a one day refresh`() {
+        val sessionCount = employeeSessionRepository.count()
         val response = mockMvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
             content = """{"email":"auth-test@cardio.ru","password":"ValidPass@2000","rememberMe":true}"""
@@ -299,18 +301,18 @@ class AuthControllerTest : ControllerTestBase() {
 
         val cookies = authCookies(response)
         assertEquals(setOf("access_token", "refresh_token"), cookies.keys)
-        assertEquals(900L, cookies.getValue("access_token").maxAge)
-        assertEquals(2_592_000L, cookies.getValue("refresh_token").maxAge)
+        assertEquals(-1L, cookies.getValue("access_token").maxAge)
+        assertEquals(-1L, cookies.getValue("refresh_token").maxAge)
         assertCookieAttributes(response, cookies)
-        assertRefreshSession(cookies.getValue("refresh_token").value, Duration.ofDays(30), rememberMe = true)
-        assertEquals(sessionCount + 1, refreshTokenRepository.count())
+        assertRefreshSession(cookies.getValue("refresh_token").value, Duration.ofDays(1))
+        assertEquals(sessionCount + 1, employeeSessionRepository.count())
     }
 
     @Test
     fun `login with blocked doctor returns 401`() {
-        val sessionCount = refreshTokenRepository.count()
+        val sessionCount = employeeSessionRepository.count()
         testUser.isBlocked = true
-        adminUserRepository.save(testUser)
+        employeeRepository.save(testUser)
 
         mockMvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
@@ -319,7 +321,7 @@ class AuthControllerTest : ControllerTestBase() {
             header { doesNotExist("Set-Cookie") }
             status { isUnauthorized() }
         }
-        assertEquals(sessionCount, refreshTokenRepository.count())
+        assertEquals(sessionCount, employeeSessionRepository.count())
     }
 
     @Test
@@ -327,7 +329,7 @@ class AuthControllerTest : ControllerTestBase() {
         val cookie = authCookie(testUser)
 
         testUser.isBlocked = true
-        adminUserRepository.save(testUser)
+        employeeRepository.save(testUser)
 
         mockMvc.get("/api/auth/me") {
             cookie(cookie)
@@ -352,14 +354,13 @@ class AuthControllerTest : ControllerTestBase() {
         response.getHeaders("Set-Cookie").forEach { assertTrue(it.contains("SameSite=Strict")) }
     }
 
-    private fun assertRefreshSession(rawToken: String, expectedLifetime: Duration, rememberMe: Boolean = false) {
+    private fun assertRefreshSession(rawToken: String, expectedLifetime: Duration) {
         val hashBytes = MessageDigest.getInstance("SHA-256").digest(rawToken.toByteArray(Charsets.UTF_8))
         val tokenHash = HexFormat.of().formatHex(hashBytes)
-        val session = requireNotNull(refreshTokenRepository.findByTokenHash(tokenHash))
-        assertEquals(testUser.id, session.creator.id)
-        assertNotEquals(rawToken, session.tokenHash)
-        assertNull(session.revokedDate)
-        assertEquals(rememberMe, session.rememberMe)
-        assertEquals(expectedLifetime, Duration.between(session.createdDate, session.expiresDate))
+        val session = requireNotNull(employeeSessionRepository.findByRefreshTokenHash(tokenHash))
+        assertEquals(testUser.id, session.employee.id)
+        assertNotEquals(rawToken, session.refreshTokenHash)
+        assertNull(session.revokedAt)
+        assertEquals(expectedLifetime, Duration.between(session.createdAt, session.expiresAt))
     }
 }

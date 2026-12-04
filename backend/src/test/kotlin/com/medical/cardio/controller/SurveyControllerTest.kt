@@ -5,7 +5,6 @@ import com.medical.cardio.dto.SurveyResponse
 import com.medical.cardio.exception.MlServiceException
 import com.medical.cardio.service.MlClient
 import com.medical.cardio.config.SecurityConfig
-import com.medical.cardio.repository.GlossaryRepository
 import com.medical.cardio.security.AdminUserDetailsService
 import com.medical.cardio.security.JwtAuthFilter
 import com.medical.cardio.security.JwtService
@@ -33,7 +32,6 @@ import reactor.core.publisher.Mono
 @Import(SurveyService::class, SecurityConfig::class, JwtAuthFilter::class, ProblemResponseWriter::class)
 class SurveyControllerTest {
     @Autowired private lateinit var mockMvc: MockMvc
-    @MockitoBean private lateinit var glossaryRepository: GlossaryRepository
     @MockitoBean private lateinit var jwtService: JwtService
     @MockitoBean private lateinit var adminUserDetailsService: AdminUserDetailsService
     @MockitoBean private lateinit var authenticationManager: AuthenticationManager
