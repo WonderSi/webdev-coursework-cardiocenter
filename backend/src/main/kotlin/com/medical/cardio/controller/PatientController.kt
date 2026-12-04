@@ -1,20 +1,26 @@
 package com.medical.cardio.controller
 
+import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.dto.ManualExaminationRequest
 import com.medical.cardio.dto.PatientCardResponse
 import com.medical.cardio.service.PatientService
 import io.swagger.v3.oas.annotations.Operation
+import io.swagger.v3.oas.annotations.Parameter
 import io.swagger.v3.oas.annotations.media.Content
 import io.swagger.v3.oas.annotations.responses.ApiResponse
 import io.swagger.v3.oas.annotations.responses.ApiResponses
 import io.swagger.v3.oas.annotations.security.SecurityRequirement
 import io.swagger.v3.oas.annotations.tags.Tag
+import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 
 @Tag(name = "Клинические данные", description = "Работа с клиническим датасетом. Доступ DOCTOR и SUPER_ADMIN.")
@@ -24,6 +30,25 @@ import org.springframework.web.bind.annotation.RestController
 internal class PatientController(
     private val patients: PatientService,
 ) {
+    @Operation(
+        summary = "Получить историю обследований пациента",
+        description = "Возвращает обследования одной карточки по возрастанию даты начала и ID. Страницы нумеруются с нуля."
+    )
+    @ApiResponses(value = [
+        ApiResponse(responseCode = "200", description = "Страница обследований", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
+        ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
+        ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden"),
+        ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound")
+    ])
+    @GetMapping("/{patientCode}/examinations")
+    fun history(
+        @PathVariable patientCode: String,
+        @Parameter(description = "Номер страницы от нуля") @RequestParam(defaultValue = "0") page: Int,
+        @Parameter(description = "Размер страницы от 1 до 100") @RequestParam(defaultValue = "50") size: Int,
+    ): ResponseEntity<List<ExaminationHistoryItem>> =
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.history(patientCode, page, size))
+
     @Operation(
         summary = "Создать карточку пациента",
         description = "Создаёт карточку от имени текущего сотрудника и возвращает её постоянный код."

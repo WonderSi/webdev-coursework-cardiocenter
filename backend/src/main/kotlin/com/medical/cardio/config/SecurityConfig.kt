@@ -123,6 +123,8 @@ class SecurityConfig(
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.IMPORT_PATIENTS.name)
             auth.requestMatchers(HttpMethod.POST, "/api/admin/patients", "/api/admin/patients/cards")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.EDIT_PATIENTS.name)
+            auth.requestMatchers(HttpMethod.GET, "/api/admin/patients/*/examinations")
+                .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.VIEW_PATIENTS.name)
             auth.requestMatchers(HttpMethod.POST, "/api/admin/retrain")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.RETRAIN_MODELS.name)
             auth.requestMatchers(HttpMethod.GET, "/api/admin/model", "/api/admin/dataset/schema")

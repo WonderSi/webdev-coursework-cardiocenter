@@ -1,14 +1,40 @@
 package com.medical.cardio.repository
 
+import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.service.ExaminationFields
 import com.medical.cardio.service.ExaminationValues
 import com.medical.cardio.service.upload.ImportObservation
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.core.RowMapper
 import org.springframework.stereotype.Repository
+import java.sql.ResultSet
 import java.sql.Statement
+import java.time.LocalDate
+import java.time.OffsetDateTime
 
 @Repository
 internal class ExaminationRepository(private val jdbc: JdbcTemplate) {
+    fun findHistory(patientCode: String, size: Int, offset: Long): List<ExaminationHistoryItem>? {
+        val rows = jdbc.query(
+            """
+            SELECT examination.*
+            FROM patients patient
+            LEFT JOIN LATERAL (
+                SELECT id, recorded_at, revision, $columns
+                FROM examinations
+                WHERE patient_id = patient.id
+                ORDER BY observed_from, id
+                LIMIT ? OFFSET ?
+            ) examination ON true
+            WHERE patient.patient_code = ?
+            ORDER BY examination.observed_from, examination.id
+            """.trimIndent(),
+            RowMapper { row, _ -> row.historyItem() },
+            size, offset, patientCode,
+        )
+        return if (rows.isEmpty()) null else rows.filterNotNull()
+    }
+
     fun insertManual(patientCode: String, login: String, values: ExaminationValues): Boolean =
         jdbc.update(
             """
@@ -40,6 +66,41 @@ internal class ExaminationRepository(private val jdbc: JdbcTemplate) {
             values.profession, values.alcohol, values.chronicLungDisease,
         ) + ExaminationFields.numericColumns.map { values.measurements[it] } +
             listOf(values.apolipoproteinAUnit, values.apolipoproteinBUnit)
+
+    private fun ResultSet.historyItem(): ExaminationHistoryItem? {
+        val id = getObject("id", Long::class.javaObjectType) ?: return null
+        val from = getObject("observed_from", LocalDate::class.java)
+        val to = getObject("observed_to", LocalDate::class.java)
+        val singleDay = from == to
+        return ExaminationHistoryItem(
+            id = id,
+            examinationDate = from.takeIf { singleDay },
+            periodStart = from.takeUnless { singleDay },
+            periodEnd = to.takeUnless { singleDay },
+            recordedAt = getObject("recorded_at", OffsetDateTime::class.java),
+            revision = getInt("revision"),
+            age = getObject("age_years", Int::class.javaObjectType),
+            gender = getObject("gender_code", Int::class.javaObjectType),
+            region = getObject("district_code", Int::class.javaObjectType),
+            profession = getObject("profession_code", Int::class.javaObjectType),
+            alcohol = getObject("alcohol_code", Int::class.javaObjectType)?.plus(1),
+            chronicLungDisease = getObject("chronic_lung_disease", Boolean::class.javaObjectType)?.let { if (it) 1 else 0 },
+            height = getBigDecimal("height_cm"),
+            weight = getBigDecimal("weight_kg"),
+            hipMeasurement = getBigDecimal("hip_circumference_cm"),
+            glucose = getBigDecimal("glucose_mmol_l"),
+            cholesterol = getBigDecimal("cholesterol_mmol_l"),
+            hdlCholesterol = getBigDecimal("hdl_mmol_l"),
+            ldlCholesterol = getBigDecimal("ldl_mmol_l"),
+            nonHdlCholesterol = getBigDecimal("non_hdl_mmol_l"),
+            vldlCholesterol = getBigDecimal("vldl_mmol_l"),
+            triglycerides = getBigDecimal("triglycerides_mmol_l"),
+            apolipoproteinA = getBigDecimal("apolipoprotein_a"),
+            apolipoproteinAUnit = getString("apolipoprotein_a_unit"),
+            apolipoproteinB = getBigDecimal("apolipoprotein_b"),
+            apolipoproteinBUnit = getString("apolipoprotein_b_unit"),
+        )
+    }
 
     private companion object {
         val fields = listOf(

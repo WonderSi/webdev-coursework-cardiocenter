@@ -1,5 +1,6 @@
 package com.medical.cardio.service
 
+import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.dto.ManualExaminationRequest
 import com.medical.cardio.repository.ExaminationRepository
 import com.medical.cardio.repository.PatientCardRepository
@@ -18,12 +19,16 @@ internal class PatientService(
     fun createCard(login: String): String =
         cards.insertManual(login) ?: throw NoSuchElementException("Employee not found")
 
-    fun append(request: ManualExaminationRequest, login: String) {
-        val code = request.patientCode?.trim().orEmpty()
-        if (code.length !in 1..100 || code.any { it.isISOControl() }) {
-            invalidExaminationField("patientCode", "Укажите код карточки длиной от 1 до 100 символов.")
-        }
+    fun history(patientCode: String, page: Int, size: Int): List<ExaminationHistoryItem> {
+        val code = normalizeCardCode(patientCode)
+        if (page < 0) invalidExaminationField("page", "Номер страницы должен быть не меньше нуля.")
+        if (size !in 1..100) invalidExaminationField("size", "Размер страницы должен быть от 1 до 100.")
+        return examinations.findHistory(code, size, page.toLong() * size)
+            ?: throw NoSuchElementException("Patient card not found")
+    }
 
+    fun append(request: ManualExaminationRequest, login: String) {
+        val code = normalizeCardCode(request.patientCode)
         val date = request.examinationDate
         if (date != null && (request.periodStart != null || request.periodEnd != null)) {
             invalidExaminationField("examinationDate", "Укажите одну дату обследования или обе границы периода.")
@@ -67,6 +72,14 @@ internal class PatientService(
         }
         runCatching { caches.ifAvailable?.getCache("dashboard-stats")?.clear() }
             .onFailure { log.warn("Could not clear dashboard cache after saving an examination") }
+    }
+
+    private fun normalizeCardCode(raw: String?): String {
+        val code = raw?.trim().orEmpty()
+        if (code.length !in 1..100 || code.any { it.isISOControl() }) {
+            invalidExaminationField("patientCode", "Укажите код карточки длиной от 1 до 100 символов.")
+        }
+        return code
     }
 
     private companion object {

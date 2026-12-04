@@ -2,6 +2,8 @@ package com.medical.cardio.dto
 
 import io.swagger.v3.oas.annotations.media.Schema
 import java.math.BigDecimal
+import java.time.LocalDate
+import java.time.OffsetDateTime
 
 data class PatientCardResponse(
     @field:Schema(description = "Постоянный код карточки пациента", example = "P-17")
@@ -45,4 +47,35 @@ data class ManualExaminationRequest(
     val ldlCholesterol: BigDecimal? = null,
     @field:Schema(description = "Триглицериды, ммоль/л")
     val triglycerides: BigDecimal? = null,
+)
+
+data class ExaminationHistoryItem(
+    val id: Long,
+    val examinationDate: LocalDate?,
+    val periodStart: LocalDate?,
+    val periodEnd: LocalDate?,
+    val recordedAt: OffsetDateTime,
+    val revision: Int,
+    val age: Int?,
+    val gender: Int?,
+    val region: Int?,
+    val profession: Int?,
+    @field:Schema(description = "Алкоголь. 1 — никогда, 2 — ранее, 3 — сейчас")
+    val alcohol: Int?,
+    @field:Schema(description = "Хронические заболевания лёгких, 0 или 1. Null означает отсутствие данных.")
+    val chronicLungDisease: Int?,
+    val height: BigDecimal?,
+    val weight: BigDecimal?,
+    val hipMeasurement: BigDecimal?,
+    val glucose: BigDecimal?,
+    val cholesterol: BigDecimal?,
+    val hdlCholesterol: BigDecimal?,
+    val ldlCholesterol: BigDecimal?,
+    val nonHdlCholesterol: BigDecimal?,
+    val vldlCholesterol: BigDecimal?,
+    val triglycerides: BigDecimal?,
+    val apolipoproteinA: BigDecimal?,
+    val apolipoproteinAUnit: String?,
+    val apolipoproteinB: BigDecimal?,
+    val apolipoproteinBUnit: String?,
 )

@@ -87,7 +87,7 @@ class OpenApiDocumentationTest {
                 assertEquals(protected, operation.path("security").any { it.has("cookieAuth") }, path)
             }
         }
-        assertEquals(20, operationCount)
+        assertEquals(21, operationCount)
         assertTrue(paths.path("/api/admin/dataset/schema").has("get"))
         assertTrue(paths.path("/api/admin/retrain").path("post")
             .path("requestBody").path("content").has("multipart/form-data"))
@@ -148,6 +148,10 @@ class OpenApiDocumentationTest {
         assertEquals("date", examinationSchema.at("/properties/examinationDate/format").asText())
         assertEquals("date", examinationSchema.at("/properties/periodStart/format").asText())
         assertEquals("date", examinationSchema.at("/properties/periodEnd/format").asText())
+        val history = paths.path("/api/admin/patients/{patientCode}/examinations").path("get")
+        assertEquals("#/components/schemas/ExaminationHistoryItem",
+            history.at("/responses/200/content/application~1json/schema/items/\$ref").asText())
+        assertEquals("#/components/responses/NotFound", history.at("/responses/404/\$ref").asText())
     }
 
     @Test

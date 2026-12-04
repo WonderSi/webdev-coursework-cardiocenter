@@ -52,6 +52,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 @SpringBootTest(classes = [EmployeeAuthIntegrationTest.AuthTestConfiguration::class, PatientImportJobTest.ImportComponents::class])
 @ActiveProfiles("employee-web-test")
@@ -73,7 +74,7 @@ class PatientImportJobTest : BaseIntegrationTest() {
     fun setUp() {
         owner = login("import-owner@example.invalid", EmployeePermission.IMPORT_PATIENTS)
         other = login("import-other@example.invalid", EmployeePermission.IMPORT_PATIENTS, EmployeePermission.EDIT_PATIENTS)
-        reader = login("import-reader@example.invalid")
+        reader = login("import-reader@example.invalid", EmployeePermission.VIEW_PATIENTS)
     }
 
     @AfterEach
@@ -103,9 +104,7 @@ class PatientImportJobTest : BaseIntegrationTest() {
 
         val importedCode = importCard()
         val editor = login("import-editor@example.invalid", EmployeePermission.EDIT_PATIENTS)
-        val response = mvc.post("/api/admin/patients/cards") { cookie(editor) }
-            .andExpect { status { isCreated() } }.andReturn().response
-        val createdCode = json.readTree(response.contentAsByteArray).path("patientCode").asText()
+        val createdCode = createCard(editor)
         assertNotEquals(importedCode, createdCode)
         assertCounts(1, 2, 1)
 
@@ -128,6 +127,72 @@ class PatientImportJobTest : BaseIntegrationTest() {
             Long::class.java, card["id"],
         ))
         assertCounts(1, 2, 3)
+    }
+
+    @Test
+    fun `history returns only this card in date and ID order with nulls preserved`() {
+        val code = importCard()
+        val otherCode = createCard(other)
+        history(otherCode, reader).andExpect {
+            status { isOk() }
+            content { json("[]") }
+        }
+
+        manualExamination(otherCode, mapOf("examinationDate" to "2026-01-01"), other).andExpect { status { isOk() } }
+        manualExamination(code, mapOf("examinationDate" to "2026-03-01"), other).andExpect { status { isOk() } }
+        jdbc.update("""
+            INSERT INTO examinations (patient_id, observed_from, observed_to, recorded_by)
+            SELECT id, DATE '2026-02-01', DATE '2026-02-28', created_by
+            FROM patients WHERE patient_code = ?
+        """.trimIndent(), code)
+
+        val response = history(code, reader).andExpect {
+            status { isOk() }
+            header { string("Cache-Control", "no-store") }
+            jsonPath("$.length()") { value(3) }
+        }.andReturn().response
+        val items = json.readTree(response.contentAsByteArray)
+        val (period, imported, manual) = items.toList()
+        assertEquals("2026-02-01", period.path("periodStart").asText())
+        assertEquals("2026-02-28", period.path("periodEnd").asText())
+        assertTrue(period.path("examinationDate").isNull)
+        assertTrue(period.path("age").isNull)
+        assertTrue(period.path("alcohol").isNull)
+        assertTrue(period.path("chronicLungDisease").isNull)
+        assertEquals("2026-03-01", imported.path("examinationDate").asText())
+        assertEquals("2026-03-01", manual.path("examinationDate").asText())
+        assertTrue(manual.path("periodStart").isNull)
+        assertEquals(1, imported.path("alcohol").asInt())
+        assertEquals(3, manual.path("alcohol").asInt())
+        assertEquals(1, imported.path("chronicLungDisease").asInt())
+        assertEquals(0, manual.path("chronicLungDisease").asInt())
+        assertTrue(imported.path("id").asLong() < manual.path("id").asLong())
+
+        history(code, reader, page = "1", size = "1").andExpect {
+            status { isOk() }
+            jsonPath("$.length()") { value(1) }
+            jsonPath("$[0].weight") { value(80) }
+        }
+        history(code, reader, page = "3", size = "1").andExpect {
+            status { isOk() }
+            content { json("[]") }
+        }
+    }
+
+    @Test
+    fun `history requires view permission and rejects invalid paging and unknown cards`() {
+        val code = createCard(other)
+        history(code, null).andExpect { status { isUnauthorized() } }
+        history(code, other).andExpect { status { isForbidden() } }
+        history("P-missing", reader).andExpect { status { isNotFound() } }
+        history(code, reader, page = "-1").andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].field") { value("page") }
+        }
+        history(code, reader, size = "101").andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].field") { value("size") }
+        }
     }
 
     @Test
@@ -338,6 +403,19 @@ class PatientImportJobTest : BaseIntegrationTest() {
         report(id, "SUCCEEDED")
         return checkNotNull(jdbc.queryForObject("SELECT patient_code FROM patients", String::class.java))
     }
+
+    private fun createCard(employee: Cookie): String {
+        val response = mvc.post("/api/admin/patients/cards") { cookie(employee) }
+            .andExpect { status { isCreated() } }.andReturn().response
+        return json.readTree(response.contentAsByteArray).path("patientCode").asText()
+    }
+
+    private fun history(code: String, employee: Cookie?, page: String? = null, size: String? = null) =
+        mvc.get("/api/admin/patients/{patientCode}/examinations", code) {
+            if (employee != null) cookie(employee)
+            if (page != null) param("page", page)
+            if (size != null) param("size", size)
+        }
 
     private fun manualExamination(code: String, overrides: Map<String, Any?>, employee: Cookie?) =
         mvc.post("/api/admin/patients") {
