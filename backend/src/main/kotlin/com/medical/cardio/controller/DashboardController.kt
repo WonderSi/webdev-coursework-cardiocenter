@@ -23,7 +23,10 @@ class DashboardController(
     private val dashboardService: DashboardService
 ) {
 
-    @Operation(summary = "Получить статистику обследований", description = "Статистика отдельно для city или region. Считаются записи обследований, не уникальные люди. Отсутствие диагноза не означает здоровье; прогнозы ML не рассчитываются.")
+    @Operation(
+        summary = "Получить статистику обследований",
+        description = "City — обследования за один день, region — сводки за период. Каждая запись обследования учитывается отдельно."
+    )
     @ApiResponses(value = [
         ApiResponse(responseCode = "200", description = "Статистика", useReturnTypeSchema = true),
         ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
@@ -32,7 +35,7 @@ class DashboardController(
     ])
     @GetMapping("/dashboard")
     fun getStats(
-        @Parameter(description = "Модель обследований", schema = Schema(allowableValues = ["city", "region"]))
+        @Parameter(description = "Тип записей", schema = Schema(allowableValues = ["city", "region"]))
         @RequestParam(defaultValue = "city") modelKind: String
     ): ResponseEntity<DashboardStatsResponse> =
         ResponseEntity.ok(dashboardService.getStats(modelKind))

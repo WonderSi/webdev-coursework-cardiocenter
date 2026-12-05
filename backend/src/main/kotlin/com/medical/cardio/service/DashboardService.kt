@@ -14,7 +14,7 @@ import kotlin.math.round
 
 @Service
 class DashboardService(private val dashboardRepository: DashboardRepository) {
-    @Cacheable(value = ["dashboard-stats"], key = "'observations-v2:' + #modelKind")
+    @Cacheable(value = ["dashboard-stats"], key = "'examinations:' + #modelKind")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun getStats(modelKind: String = "city"): DashboardStatsResponse {
         require(modelKind in setOf("city", "region")) { "modelKind должен быть city или region" }
@@ -47,8 +47,8 @@ class DashboardService(private val dashboardRepository: DashboardRepository) {
                 val filled = (labs.getValue(field) as Number).toLong()
                 DashboardLabCoverage(field, label, filled, total - filled, percent(filled, total))
             },
-            diagnosedRecords = (summary.getValue("diagnosed") as Number).toLong(),
-            recordedDiagnoses = categories(dashboardRepository.recordedDiagnoses(modelKind), total)
+            diagnosedRecords = 0L,
+            recordedDiagnoses = emptyList()
         )
     }
 

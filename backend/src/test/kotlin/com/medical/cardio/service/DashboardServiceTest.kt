@@ -34,17 +34,16 @@ class DashboardServiceTest {
 
     @Test
     fun `stats use the selected model and derive coverage from recorded observations`() {
-        repository.givenTotals("city", total = 4, averageAge = 45.0, diagnosed = 1, filledLabs = mapOf("glucose" to 3))
+        repository.givenTotals("city", total = 4, averageAge = 45.0, filledLabs = mapOf("glucose" to 3))
         repository.givenTotals("region", total = 5, averageAge = 60.0)
-        whenever(repository.recordedDiagnoses("city")).thenReturn(listOf(DashboardCount("Диагноз", 1)))
         whenever(repository.byGender("city")).thenReturn(listOf(DashboardCount("Мужской", 4)))
         whenever(repository.byGender("region")).thenReturn(listOf(DashboardCount("Женский", 5)))
 
         val city = dashboard.getStats("city")
         assertEquals(4L, city.totalRecords)
         assertEquals(45.0, city.averageAge)
-        assertEquals(1L, city.diagnosedRecords)
-        assertEquals(listOf(DashboardCategory("Диагноз", 1, 25.0)), city.recordedDiagnoses)
+        assertEquals(0L, city.diagnosedRecords)
+        assertTrue(city.recordedDiagnoses.isEmpty())
         assertEquals(listOf(DashboardCategory("Мужской", 4, 100.0)), city.genderDistribution)
         val glucose = city.labCoverage.single { it.field == "glucose" }
         assertEquals(3L, glucose.filledCount)
