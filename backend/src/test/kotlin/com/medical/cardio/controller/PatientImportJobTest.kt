@@ -1,5 +1,6 @@
 package com.medical.cardio.controller
 
+import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.medical.cardio.BaseIntegrationTest
 import com.medical.cardio.entity.EmployeeEntity
@@ -7,8 +8,11 @@ import com.medical.cardio.entity.EmployeePermission
 import com.medical.cardio.repository.ExaminationRepository
 import com.medical.cardio.repository.EmployeeRepository
 import com.medical.cardio.repository.PatientCardRepository
+import com.medical.cardio.service.ExaminationFields
 import com.medical.cardio.service.PatientService
 import com.medical.cardio.service.upload.ImportJobRepository
+import com.medical.cardio.service.upload.ImportLimits
+import com.medical.cardio.service.upload.ImportObservation
 import com.medical.cardio.service.upload.ImportStorage
 import com.medical.cardio.service.upload.ImportTemplate
 import com.medical.cardio.service.upload.PatientImportService
@@ -31,6 +35,7 @@ import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.cache.Cache
 import org.springframework.cache.CacheManager
 import org.springframework.context.annotation.Import
+import org.springframework.core.NestedExceptionUtils
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.mock.web.MockMultipartFile
@@ -49,7 +54,9 @@ import java.nio.charset.Charset
 import java.nio.file.Files
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -64,6 +71,7 @@ class PatientImportJobTest : BaseIntegrationTest() {
     @Autowired private lateinit var employees: EmployeeRepository
     @Autowired private lateinit var passwords: PasswordEncoder
     @Autowired private lateinit var worker: PatientImportWorker
+    @Autowired private lateinit var writer: PatientImportWriter
     @Autowired private lateinit var jobs: ImportJobRepository
     @MockitoBean private lateinit var cacheManager: CacheManager
     private lateinit var owner: Cookie
@@ -395,6 +403,30 @@ class PatientImportJobTest : BaseIntegrationTest() {
         worker.processNext()
         report(id, "SUCCEEDED")
         assertCounts(1, 251, 252)
+    }
+
+    @Test
+    fun `corrupt staged row rolls back the import and previously written batch before retry`() {
+        val id = submit(csv(valid))
+        val job = assertNotNull(jobs.claim())
+        assertEquals(id, job.id)
+        val staged = Files.createTempFile(directory, "import-$id-", ".rows")
+        val values = ExaminationFields.parse(header.split(',').zip(valid.split(',')).toMap())
+        val rows = List(ImportLimits.BATCH_SIZE) { index ->
+            json.writeValueAsString(ImportObservation(index + 2, "A-1", values))
+        }
+        Files.write(staged, rows + "{")
+
+        val failure = assertFailsWith<Exception> { writer.write(job, staged, rows.size + 1) }
+        assertIs<JsonProcessingException>(NestedExceptionUtils.getMostSpecificCause(failure))
+        assertCounts(0, 0, 0)
+        report(id, "RUNNING")
+
+        jobs.retry(job)
+        jdbc.update("UPDATE patient_import_jobs SET available_at = now() WHERE id = ?", id)
+        worker.processNext()
+        report(id, "SUCCEEDED")
+        assertCounts(1, 1, 1)
     }
 
     private fun importCard(): String {

@@ -8,6 +8,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -19,7 +20,7 @@ internal class PatientImportWriter(
     private val jobs: ImportJobRepository,
     private val json: ObjectMapper,
 ) {
-    @Transactional(timeout = 120)
+    @Transactional(timeout = 120, rollbackFor = [IOException::class])
     fun write(job: ImportJob, normalized: Path, rowCount: Int): Boolean {
         if (!jobs.lockClaim(job)) return false
 
