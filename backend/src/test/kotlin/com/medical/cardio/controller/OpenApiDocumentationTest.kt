@@ -139,10 +139,12 @@ class OpenApiDocumentationTest {
         val cardList = paths.path("/api/admin/patients").path("get")
         assertEquals("#/components/schemas/PatientCardsPage",
             cardList.at("/responses/200/content/application~1json/schema/\$ref").asText())
-        assertEquals(setOf("page", "size", "importId", "patientCode", "sort"),
-            cardList.path("parameters").map { it.path("name").asText() }.toSet())
-        val sort = cardList.path("parameters").single { it.path("name").asText() == "sort" }.path("schema")
-        assertEquals(setOf("asc", "desc"), sort.path("enum").map { it.asText() }.toSet())
+        val cardFilters = cardList.path("parameters").associate { it.path("name").asText() to it.path("schema") }
+        assertEquals(setOf("page", "size", "importId", "patientCode", "sort", "imported", "observedFrom", "observedTo", "districtCode"),
+            cardFilters.keys)
+        assertEquals(setOf("asc", "desc"), cardFilters.getValue("sort").path("enum").map { it.asText() }.toSet())
+        assertEquals("date", cardFilters.getValue("observedFrom").path("format").asText())
+        assertEquals("date", cardFilters.getValue("observedTo").path("format").asText())
         assertEquals("#/components/responses/Forbidden", cardList.at("/responses/403/\$ref").asText())
         val createCard = paths.path("/api/admin/patients/cards").path("post")
         assertFalse(createCard.has("requestBody"))

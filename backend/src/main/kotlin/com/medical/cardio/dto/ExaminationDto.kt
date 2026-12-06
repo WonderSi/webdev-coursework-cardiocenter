@@ -25,6 +25,15 @@ data class PatientCardsPage(
     val size: Int,
 )
 
+internal data class PatientCardFilters(
+    val importId: Long?,
+    val patientCode: String?,
+    val imported: Boolean?,
+    val observedFrom: LocalDate?,
+    val observedTo: LocalDate?,
+    val districtCode: Int?,
+)
+
 data class ManualExaminationRequest(
     @field:Schema(description = "Код существующей карточки", example = "P-17", requiredMode = Schema.RequiredMode.REQUIRED)
     val patientCode: String? = null,

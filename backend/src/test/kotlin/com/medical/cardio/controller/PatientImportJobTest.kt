@@ -219,11 +219,74 @@ class PatientImportJobTest : BaseIntegrationTest() {
     }
 
     @Test
+    fun `card origin is determined by creation even after a manual visit is added`() {
+        val imported = importCard()
+        val manual = createCard(other)
+        manualExamination(imported, mapOf("examinationDate" to "2026-05-01"), other)
+            .andExpect { status { isOk() } }
+
+        patientCards(reader, mapOf("imported" to "false")).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(1) }
+            jsonPath("$.items[0].patientCode") { value(manual) }
+        }
+        patientCards(reader, mapOf("imported" to "true", "observedFrom" to "2026-05-01")).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(1) }
+            jsonPath("$.items[0].patientCode") { value(imported) }
+        }
+    }
+
+    @Test
+    fun `period and district match the same examination and each matching card is counted once`() {
+        val first = createCard(other)
+        val last = createCard(other)
+        val mixed = createCard(other)
+        createCard(other)
+        for (start in listOf("2026-03-01", "2026-03-02")) {
+            manualExamination(first, mapOf("periodStart" to start, "periodEnd" to "2026-03-10"), other)
+                .andExpect { status { isOk() } }
+        }
+        manualExamination(last, mapOf("examinationDate" to "2026-03-20"), other)
+            .andExpect { status { isOk() } }
+        manualExamination(mixed, mapOf("examinationDate" to "2026-03-15", "region" to 3), other)
+            .andExpect { status { isOk() } }
+        manualExamination(mixed, mapOf("examinationDate" to "2026-03-09"), other)
+            .andExpect { status { isOk() } }
+
+        val period = mapOf("observedFrom" to "2026-03-10", "observedTo" to "2026-03-20")
+        patientCards(reader, period).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(3) }
+        }
+        patientCards(reader, mapOf("observedTo" to "2026-03-01")).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(1) }
+            jsonPath("$.items[0].patientCode") { value(first) }
+        }
+        val query = period + mapOf("districtCode" to "2", "sort" to "asc", "size" to "1")
+        for ((page, code) in listOf(first, last).withIndex()) {
+            patientCards(reader, query + ("page" to page.toString())).andExpect {
+                status { isOk() }
+                jsonPath("$.total") { value(2) }
+                jsonPath("$.items.length()") { value(1) }
+                jsonPath("$.items[0].patientCode") { value(code) }
+            }
+        }
+        patientCards(reader, query + ("patientCode" to mixed)).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(0) }
+            jsonPath("$.items") { isEmpty() }
+        }
+    }
+
+    @Test
     fun `listing cards requires view permission and validates the filter and paging parameters`() {
         patientCards(null).andExpect { status { isUnauthorized() } }
         patientCards(other).andExpect { status { isForbidden() } }
         val invalidFilters = mapOf(
             "page" to "-1", "size" to "101", "importId" to "0", "patientCode" to " ", "sort" to "oldest",
+            "observedFrom" to "10.03.2026", "observedTo" to "2026-02-30", "districtCode" to "7",
         )
         for ((field, invalidValue) in invalidFilters) {
             patientCards(reader, mapOf(field to invalidValue)).andExpect {
@@ -231,6 +294,11 @@ class PatientImportJobTest : BaseIntegrationTest() {
                 jsonPath("$.errors[0].field") { value(field) }
             }
         }
+        patientCards(reader, mapOf("observedFrom" to "2026-04-01", "observedTo" to "2026-03-31")).andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].field") { value("observedTo") }
+        }
+        patientCards(reader, mapOf("imported" to "unknown")).andExpect { status { isBadRequest() } }
     }
 
     @Test

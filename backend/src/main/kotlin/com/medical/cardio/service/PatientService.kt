@@ -2,6 +2,7 @@ package com.medical.cardio.service
 
 import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.dto.ManualExaminationRequest
+import com.medical.cardio.dto.PatientCardFilters
 import com.medical.cardio.dto.PatientCardsPage
 import com.medical.cardio.repository.ExaminationRepository
 import com.medical.cardio.repository.PatientCardRepository
@@ -21,14 +22,20 @@ internal class PatientService(
     private val caches: ObjectProvider<CacheManager>,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    fun listCards(page: Int, size: Int, importId: Long?, patientCode: String?, sort: String): PatientCardsPage {
+    fun listCards(page: Int, size: Int, sort: String, filters: PatientCardFilters): PatientCardsPage {
         validatePage(page, size)
-        if (importId != null && importId <= 0) {
+        if (filters.importId != null && filters.importId <= 0) {
             invalidExaminationField("importId", "Укажите положительный ID импорта.")
+        }
+        if (filters.districtCode != null && filters.districtCode !in 1..6) {
+            invalidExaminationField("districtCode", "Укажите код района от 1 до 6.")
+        }
+        if (filters.observedFrom != null && filters.observedTo != null && filters.observedTo < filters.observedFrom) {
+            invalidExaminationField("observedTo", "Конец периода раньше начала.")
         }
         val direction = Sort.Direction.fromOptionalString(sort).orElse(null)
             ?: invalidExaminationField("sort", "Укажите порядок asc или desc.")
-        return cards.findPage(page, size, importId, patientCode?.let(::normalizeCardCode), direction)
+        return cards.findPage(page, size, direction, filters.copy(patientCode = filters.patientCode?.let(::normalizeCardCode)))
     }
 
     fun createCard(login: String): String =

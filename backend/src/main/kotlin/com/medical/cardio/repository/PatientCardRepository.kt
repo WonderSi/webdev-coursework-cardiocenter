@@ -1,5 +1,6 @@
 package com.medical.cardio.repository
 
+import com.medical.cardio.dto.PatientCardFilters
 import com.medical.cardio.dto.PatientCardListItem
 import com.medical.cardio.dto.PatientCardsPage
 import org.springframework.data.domain.Sort
@@ -13,27 +14,39 @@ internal class PatientCardRepository(private val jdbc: JdbcTemplate) {
     fun findPage(
         page: Int,
         size: Int,
-        importId: Long?,
-        patientCode: String?,
         direction: Sort.Direction,
+        filters: PatientCardFilters,
     ): PatientCardsPage {
+        val examinationConditions = listOfNotNull(
+            "e.observed_to >= ?".takeIf { filters.observedFrom != null },
+            "e.observed_from <= ?".takeIf { filters.observedTo != null },
+            "e.district_code = ?".takeIf { filters.districtCode != null },
+        )
+        val matchingExamination = examinationConditions.takeIf { it.isNotEmpty() }?.let {
+            "EXISTS (SELECT 1 FROM examinations e WHERE e.patient_id = p.id AND ${it.joinToString(" AND ")})"
+        }
         val conditions = listOfNotNull(
-            "import_id = ?".takeIf { importId != null },
-            "patient_code = ?".takeIf { patientCode != null },
+            "p.import_id = ?".takeIf { filters.importId != null },
+            "p.patient_code = ?".takeIf { filters.patientCode != null },
+            "p.import_id IS NULL".takeIf { filters.imported == false },
+            "p.import_id IS NOT NULL".takeIf { filters.imported == true },
+            matchingExamination,
         )
         val filter = if (conditions.isEmpty()) "" else conditions.joinToString(" AND ", prefix = "WHERE ")
-        val parameters = listOfNotNull<Any>(importId, patientCode).toTypedArray()
+        val parameters = listOfNotNull<Any>(
+            filters.importId, filters.patientCode, filters.observedFrom, filters.observedTo, filters.districtCode,
+        ).toTypedArray()
         val total = checkNotNull(jdbc.queryForObject(
-            "SELECT count(*) FROM patients $filter",
+            "SELECT count(*) FROM patients p $filter",
             Long::class.javaObjectType,
             *parameters,
         ))
         val items = jdbc.query(
             """
             SELECT patient_code, created_at, import_id
-            FROM patients
+            FROM patients p
             $filter
-            ORDER BY id ${direction.name}
+            ORDER BY p.id ${direction.name}
             LIMIT ? OFFSET ?
             """.trimIndent(),
             RowMapper { row, _ ->

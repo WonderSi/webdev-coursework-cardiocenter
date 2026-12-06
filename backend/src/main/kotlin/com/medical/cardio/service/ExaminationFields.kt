@@ -40,7 +40,7 @@ internal object ExaminationFields {
         return value
     }
 
-    private fun parseDate(field: String, raw: String): LocalDate {
+    fun parseDate(field: String, raw: String): LocalDate {
         if (!isoDate.matches(raw) || raw.startsWith("0000")) invalidExaminationField(field, "Укажите дату в формате YYYY-MM-DD.")
         return runCatching { LocalDate.parse(raw) }.getOrElse { invalidExaminationField(field, "Укажите существующую календарную дату.") }
     }

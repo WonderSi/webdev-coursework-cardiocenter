@@ -2,8 +2,10 @@ package com.medical.cardio.controller
 
 import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.dto.ManualExaminationRequest
+import com.medical.cardio.dto.PatientCardFilters
 import com.medical.cardio.dto.PatientCardResponse
 import com.medical.cardio.dto.PatientCardsPage
+import com.medical.cardio.service.ExaminationFields
 import com.medical.cardio.service.PatientService
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
@@ -34,7 +36,8 @@ internal class PatientController(
 ) {
     @Operation(
         summary = "Получить список карточек пациентов",
-        description = "Порядок карточек задаётся параметром sort. По умолчанию сначала идут карточки с большим ID."
+        description = "Порядок задаётся параметром sort, по умолчанию desc. " +
+            "Условия по периоду наблюдения и району проверяются в одном обследовании карточки."
     )
     @ApiResponses(value = [
         ApiResponse(responseCode = "200", description = "Страница карточек и общее количество", useReturnTypeSchema = true),
@@ -50,8 +53,25 @@ internal class PatientController(
         @Parameter(description = "Точный код карточки, например P-17") @RequestParam(required = false) patientCode: String?,
         @Parameter(description = "Порядок по ID. По умолчанию desc.", schema = Schema(allowableValues = ["asc", "desc"]))
         @RequestParam(defaultValue = "desc") sort: String,
-    ): ResponseEntity<PatientCardsPage> =
-        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.listCards(page, size, importId, patientCode, sort))
+        @Parameter(description = "Источник карточки. true — импорт, false — ручное создание")
+        @RequestParam(required = false) imported: Boolean?,
+        @Parameter(description = "Начало периода поиска, включительно", schema = Schema(format = "date"))
+        @RequestParam(required = false) observedFrom: String?,
+        @Parameter(description = "Конец периода поиска, включительно", schema = Schema(format = "date"))
+        @RequestParam(required = false) observedTo: String?,
+        @Parameter(description = "Код района в обследовании от 1 до 6")
+        @RequestParam(required = false) districtCode: Int?,
+    ): ResponseEntity<PatientCardsPage> {
+        val filters = PatientCardFilters(
+            importId = importId,
+            patientCode = patientCode,
+            imported = imported,
+            observedFrom = observedFrom?.let { ExaminationFields.parseDate("observedFrom", it) },
+            observedTo = observedTo?.let { ExaminationFields.parseDate("observedTo", it) },
+            districtCode = districtCode,
+        )
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.listCards(page, size, sort, filters))
+    }
 
     @Operation(
         summary = "Получить историю обследований пациента",
