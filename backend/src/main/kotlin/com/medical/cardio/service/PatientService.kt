@@ -2,12 +2,16 @@ package com.medical.cardio.service
 
 import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.dto.ManualExaminationRequest
+import com.medical.cardio.dto.PatientCardsPage
 import com.medical.cardio.repository.ExaminationRepository
 import com.medical.cardio.repository.PatientCardRepository
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.cache.CacheManager
+import org.springframework.data.domain.Sort
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
+import org.springframework.transaction.annotation.Transactional
 import java.math.BigDecimal
 
 @Service
@@ -16,13 +20,23 @@ internal class PatientService(
     private val examinations: ExaminationRepository,
     private val caches: ObjectProvider<CacheManager>,
 ) {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun listCards(page: Int, size: Int, importId: Long?, patientCode: String?, sort: String): PatientCardsPage {
+        validatePage(page, size)
+        if (importId != null && importId <= 0) {
+            invalidExaminationField("importId", "Укажите положительный ID импорта.")
+        }
+        val direction = Sort.Direction.fromOptionalString(sort).orElse(null)
+            ?: invalidExaminationField("sort", "Укажите порядок asc или desc.")
+        return cards.findPage(page, size, importId, patientCode?.let(::normalizeCardCode), direction)
+    }
+
     fun createCard(login: String): String =
         cards.insertManual(login) ?: throw NoSuchElementException("Employee not found")
 
     fun history(patientCode: String, page: Int, size: Int): List<ExaminationHistoryItem> {
         val code = normalizeCardCode(patientCode)
-        if (page < 0) invalidExaminationField("page", "Номер страницы должен быть не меньше нуля.")
-        if (size !in 1..100) invalidExaminationField("size", "Размер страницы должен быть от 1 до 100.")
+        validatePage(page, size)
         return examinations.findHistory(code, size, page.toLong() * size)
             ?: throw NoSuchElementException("Patient card not found")
     }
@@ -72,6 +86,11 @@ internal class PatientService(
         }
         runCatching { caches.ifAvailable?.getCache("dashboard-stats")?.clear() }
             .onFailure { log.warn("Could not clear dashboard cache after saving an examination") }
+    }
+
+    private fun validatePage(page: Int, size: Int) {
+        if (page < 0) invalidExaminationField("page", "Номер страницы должен быть не меньше нуля.")
+        if (size !in 1..100) invalidExaminationField("size", "Размер страницы должен быть от 1 до 100.")
     }
 
     private fun normalizeCardCode(raw: String?): String {

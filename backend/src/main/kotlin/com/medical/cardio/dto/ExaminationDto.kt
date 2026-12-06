@@ -10,6 +10,21 @@ data class PatientCardResponse(
     val patientCode: String,
 )
 
+data class PatientCardListItem(
+    val patientCode: String,
+    val createdAt: OffsetDateTime,
+    @field:Schema(description = "ID пакета для карточки, созданной импортом")
+    val importId: Long?,
+)
+
+data class PatientCardsPage(
+    val items: List<PatientCardListItem>,
+    @field:Schema(description = "Общее количество карточек с учётом фильтра")
+    val total: Long,
+    val page: Int,
+    val size: Int,
+)
+
 data class ManualExaminationRequest(
     @field:Schema(description = "Код существующей карточки", example = "P-17", requiredMode = Schema.RequiredMode.REQUIRED)
     val patientCode: String? = null,

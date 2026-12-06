@@ -3,10 +3,12 @@ package com.medical.cardio.controller
 import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.dto.ManualExaminationRequest
 import com.medical.cardio.dto.PatientCardResponse
+import com.medical.cardio.dto.PatientCardsPage
 import com.medical.cardio.service.PatientService
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
 import io.swagger.v3.oas.annotations.media.Content
+import io.swagger.v3.oas.annotations.media.Schema
 import io.swagger.v3.oas.annotations.responses.ApiResponse
 import io.swagger.v3.oas.annotations.responses.ApiResponses
 import io.swagger.v3.oas.annotations.security.SecurityRequirement
@@ -30,6 +32,27 @@ import org.springframework.web.bind.annotation.RestController
 internal class PatientController(
     private val patients: PatientService,
 ) {
+    @Operation(
+        summary = "Получить список карточек пациентов",
+        description = "Порядок карточек задаётся параметром sort. По умолчанию сначала идут карточки с большим ID."
+    )
+    @ApiResponses(value = [
+        ApiResponse(responseCode = "200", description = "Страница карточек и общее количество", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
+        ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
+        ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden")
+    ])
+    @GetMapping
+    fun listCards(
+        @Parameter(description = "Номер страницы от нуля") @RequestParam(defaultValue = "0") page: Int,
+        @Parameter(description = "Размер страницы от 1 до 100") @RequestParam(defaultValue = "50") size: Int,
+        @Parameter(description = "ID успешного импорта из отчёта задачи") @RequestParam(required = false) importId: Long?,
+        @Parameter(description = "Точный код карточки, например P-17") @RequestParam(required = false) patientCode: String?,
+        @Parameter(description = "Порядок по ID. По умолчанию desc.", schema = Schema(allowableValues = ["asc", "desc"]))
+        @RequestParam(defaultValue = "desc") sort: String,
+    ): ResponseEntity<PatientCardsPage> =
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.listCards(page, size, importId, patientCode, sort))
+
     @Operation(
         summary = "Получить историю обследований пациента",
         description = "Возвращает обследования одной карточки по возрастанию даты начала и ID. Страницы нумеруются с нуля."

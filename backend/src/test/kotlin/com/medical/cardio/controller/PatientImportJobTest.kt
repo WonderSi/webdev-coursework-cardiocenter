@@ -21,6 +21,7 @@ import com.medical.cardio.service.upload.PatientImportWriter
 import jakarta.servlet.http.Cookie
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
+import org.hamcrest.Matchers.nullValue
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -135,6 +136,101 @@ class PatientImportJobTest : BaseIntegrationTest() {
             Long::class.java, card["id"],
         ))
         assertCounts(1, 2, 3)
+    }
+
+    @Test
+    fun `import report identifies the cards of one file and a reader can open their history`() {
+        val firstJob = submit(csv(valid, valid.replace("A-1", "A-2").replace("175,80", "175,82")))
+        val secondJob = submit(csv(valid.replace("175,80", "175,95")))
+        repeat(2) { worker.processNext() }
+        val firstImportId = finishedImportId(firstJob)
+        val secondImportId = finishedImportId(secondJob)
+        assertNotEquals(firstImportId, secondImportId)
+        val manualCode = createCard(other)
+
+        patientCards(reader).andExpect {
+            status { isOk() }
+            header { string("Cache-Control", "no-store") }
+            jsonPath("$.total") { value(4) }
+            jsonPath("$.page") { value(0) }
+            jsonPath("$.size") { value(50) }
+            jsonPath("$.items[0].patientCode") { value(manualCode) }
+            jsonPath("$.items[0].importId") { value(nullValue()) }
+            jsonPath("$.items[1].importId") { value(secondImportId) }
+        }
+
+        val filter = mapOf("importId" to firstImportId.toString(), "size" to "1")
+        val firstPage = patientCards(reader, filter).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(2) }
+            jsonPath("$.items.length()") { value(1) }
+            jsonPath("$.items[0].importId") { value(firstImportId) }
+            jsonPath("$.items[0].createdAt") { isString() }
+        }.andReturn().response
+        val code = json.readTree(firstPage.contentAsByteArray).at("/items/0/patientCode").asText()
+        history(code, reader).andExpect {
+            status { isOk() }
+            jsonPath("$.length()") { value(1) }
+            jsonPath("$[0].weight") { value(82) }
+        }
+
+        val secondPage = patientCards(reader, filter + ("page" to "1")).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(2) }
+            jsonPath("$.items.length()") { value(1) }
+        }.andReturn().response
+        val olderCode = json.readTree(secondPage.contentAsByteArray).at("/items/0/patientCode").asText()
+        assertNotEquals(code, olderCode)
+        val ascending = filter + ("sort" to "asc")
+        patientCards(reader, ascending).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(2) }
+            jsonPath("$.items[0].patientCode") { value(olderCode) }
+        }
+        patientCards(reader, ascending + ("page" to "1")).andExpect {
+            status { isOk() }
+            jsonPath("$.items[0].patientCode") { value(code) }
+        }
+        patientCards(reader, filter + ("page" to "2")).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(2) }
+            jsonPath("$.items") { isEmpty() }
+        }
+        patientCards(reader, mapOf("importId" to Long.MAX_VALUE.toString())).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(0) }
+            jsonPath("$.items") { isEmpty() }
+        }
+        patientCards(reader, mapOf("patientCode" to " $code ")).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(1) }
+            jsonPath("$.items[0].patientCode") { value(code) }
+        }
+        patientCards(reader, mapOf("patientCode" to "P-missing")).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(0) }
+            jsonPath("$.items") { isEmpty() }
+        }
+        patientCards(reader, mapOf("patientCode" to code, "importId" to secondImportId.toString())).andExpect {
+            status { isOk() }
+            jsonPath("$.total") { value(0) }
+            jsonPath("$.items") { isEmpty() }
+        }
+    }
+
+    @Test
+    fun `listing cards requires view permission and validates the filter and paging parameters`() {
+        patientCards(null).andExpect { status { isUnauthorized() } }
+        patientCards(other).andExpect { status { isForbidden() } }
+        val invalidFilters = mapOf(
+            "page" to "-1", "size" to "101", "importId" to "0", "patientCode" to " ", "sort" to "oldest",
+        )
+        for ((field, invalidValue) in invalidFilters) {
+            patientCards(reader, mapOf(field to invalidValue)).andExpect {
+                status { isBadRequest() }
+                jsonPath("$.errors[0].field") { value(field) }
+            }
+        }
     }
 
     @Test
@@ -440,6 +536,22 @@ class PatientImportJobTest : BaseIntegrationTest() {
         val response = mvc.post("/api/admin/patients/cards") { cookie(employee) }
             .andExpect { status { isCreated() } }.andReturn().response
         return json.readTree(response.contentAsByteArray).path("patientCode").asText()
+    }
+
+    private fun patientCards(employee: Cookie?, query: Map<String, String> = emptyMap()) =
+        mvc.get("/api/admin/patients") {
+            if (employee != null) cookie(employee)
+            query.forEach { (name, value) -> param(name, value) }
+        }
+
+    private fun finishedImportId(jobId: UUID): Long {
+        val response = mvc.get("/api/admin/upload/jobs/$jobId") { cookie(owner) }.andExpect {
+            status { isOk() }
+            jsonPath("$.status") { value("SUCCEEDED") }
+        }.andReturn().response
+        val body = json.readTree(response.contentAsByteArray)
+        assertTrue(body.path("importId").isIntegralNumber)
+        return body.path("importId").asLong()
     }
 
     private fun history(code: String, employee: Cookie?, page: String? = null, size: String? = null) =

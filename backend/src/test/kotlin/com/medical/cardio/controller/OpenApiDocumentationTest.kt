@@ -85,7 +85,7 @@ class OpenApiDocumentationTest {
                 assertEquals(protected, operation.path("security").any { it.has("cookieAuth") }, path)
             }
         }
-        assertEquals(21, operationCount)
+        assertEquals(22, operationCount)
         assertTrue(paths.path("/api/admin/dataset/schema").has("get"))
         assertTrue(paths.path("/api/admin/retrain").path("post")
             .path("requestBody").path("content").has("multipart/form-data"))
@@ -136,6 +136,14 @@ class OpenApiDocumentationTest {
         assertEquals(importJobResponse, paths.path("/api/admin/upload/jobs/{id}").path("get")
             .at("/responses/200/content/application~1json/schema/\$ref").asText())
         val manualExamination = paths.path("/api/admin/patients").path("post")
+        val cardList = paths.path("/api/admin/patients").path("get")
+        assertEquals("#/components/schemas/PatientCardsPage",
+            cardList.at("/responses/200/content/application~1json/schema/\$ref").asText())
+        assertEquals(setOf("page", "size", "importId", "patientCode", "sort"),
+            cardList.path("parameters").map { it.path("name").asText() }.toSet())
+        val sort = cardList.path("parameters").single { it.path("name").asText() == "sort" }.path("schema")
+        assertEquals(setOf("asc", "desc"), sort.path("enum").map { it.asText() }.toSet())
+        assertEquals("#/components/responses/Forbidden", cardList.at("/responses/403/\$ref").asText())
         val createCard = paths.path("/api/admin/patients/cards").path("post")
         assertFalse(createCard.has("requestBody"))
         assertEquals("#/components/schemas/PatientCardResponse",
