@@ -6,8 +6,11 @@ import com.medical.cardio.BaseIntegrationTest
 import com.medical.cardio.dto.ExaminationEditRequest
 import com.medical.cardio.entity.EmployeeEntity
 import com.medical.cardio.entity.EmployeePermission
+import com.medical.cardio.entity.Role
+import com.medical.cardio.repository.DashboardRepository
 import com.medical.cardio.repository.ExaminationRepository
 import com.medical.cardio.repository.EmployeeRepository
+import com.medical.cardio.repository.PatientArchiveRepository
 import com.medical.cardio.repository.PatientCardRepository
 import com.medical.cardio.service.ExaminationFields
 import com.medical.cardio.service.PatientService
@@ -48,6 +51,7 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.test.web.servlet.MockMvc
+import org.springframework.test.web.servlet.delete
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.multipart
 import org.springframework.test.web.servlet.patch
@@ -75,6 +79,7 @@ class PatientImportJobTest : BaseIntegrationTest() {
     @Autowired private lateinit var employees: EmployeeRepository
     @Autowired private lateinit var passwords: PasswordEncoder
     @Autowired private lateinit var patients: PatientService
+    @Autowired private lateinit var dashboard: DashboardRepository
     @Autowired private lateinit var worker: PatientImportWorker
     @Autowired private lateinit var writer: PatientImportWriter
     @Autowired private lateinit var jobs: ImportJobRepository
@@ -88,6 +93,80 @@ class PatientImportJobTest : BaseIntegrationTest() {
         owner = login("import-owner@example.invalid", EmployeePermission.IMPORT_PATIENTS)
         other = login("import-other@example.invalid", EmployeePermission.IMPORT_PATIENTS, EmployeePermission.EDIT_PATIENTS)
         reader = login("import-reader@example.invalid", EmployeePermission.VIEW_PATIENTS)
+    }
+
+    @Test
+    fun `only a super admin can archive an empty manual card and retries keep one audit record`() {
+        val code = createCard(other)
+        val admin = login("import-archive-admin@example.invalid", role = Role.SUPER_ADMIN)
+        archiveCard(code, null).andExpect { status { isUnauthorized() } }
+        archiveCard(code, other).andExpect { status { isForbidden() } }
+        archiveCard("P-missing", admin).andExpect { status { isNotFound() } }
+        repeat(2) { archiveCard(code, admin).andExpect { status { isNoContent() } } }
+
+        patientCard(code, reader).andExpect { status { isNotFound() } }
+        patientCards(reader).andExpect { jsonPath("$.total") { value(0) } }
+        history(code, reader).andExpect { status { isNotFound() } }
+        manualExamination(code, mapOf("examinationDate" to "2026-03-01"), other)
+            .andExpect { status { isNotFound() } }
+        assertCounts(0, 1, 0)
+        val change = jdbc.queryForMap("""
+            SELECT e.login, c.after_values ->> 'archivedAt' IS NOT NULL AS logged, p.archived_at IS NOT NULL AS archived
+            FROM clinical_changes c JOIN patients p ON p.id = c.patient_id JOIN employees e ON e.id = c.changed_by
+            WHERE p.patient_code = ?
+        """.trimIndent(), code)
+        assertEquals("import-archive-admin@example.invalid", change["login"])
+        assertEquals(true, change["logged"])
+        assertEquals(true, change["archived"])
+    }
+
+    @Test
+    fun `archiving a card with an examination keeps its data but excludes it from the clinical views`() {
+        val code = importCard()
+        val otherCode = createCard(other)
+        val admin = login("import-archive-admin@example.invalid", role = Role.SUPER_ADMIN)
+        manualExamination(otherCode, mapOf("examinationDate" to "2026-03-01"), other).andExpect { status { isOk() } }
+        assertEquals(2L, dashboard.summary("city")["total"])
+        archiveCard(code, admin).andExpect { status { isNoContent() } }
+        val examinationId = examinationId(code)
+        examination(code, examinationId, reader).andExpect { status { isNotFound() } }
+        history(code, reader).andExpect { status { isNotFound() } }
+        patientCards(reader, mapOf("imported" to "true")).andExpect { jsonPath("$.total") { value(0) } }
+        patientCard(otherCode, reader).andExpect { status { isOk() } }
+        assertEquals(1L, dashboard.summary("city")["total"])
+        assertCounts(1, 2, 2)
+        assertNotNull(jdbc.queryForObject("SELECT archived_at FROM patients WHERE patient_code = ?", java.sql.Timestamp::class.java, code))
+    }
+
+    @Test
+    fun `archiving the only examination leaves its card active and updates search and statistics`() {
+        val code = importCard()
+        val id = examinationId(code)
+        val otherCode = createCard(other)
+        val admin = login("import-archive-admin@example.invalid", role = Role.SUPER_ADMIN)
+        val cache = mock<Cache>()
+        whenever(cacheManager.getCache("dashboard-stats")).thenReturn(cache)
+        val query = mapOf("patientCode" to code, "districtCode" to "2")
+        patientCards(reader, query).andExpect { jsonPath("$.total") { value(1) } }
+        archiveExamination(code, id, other).andExpect { status { isForbidden() } }
+        archiveExamination(otherCode, id, admin).andExpect { status { isNotFound() } }
+
+        repeat(2) { archiveExamination(code, id, admin).andExpect { status { isNoContent() } } }
+        verify(cache).clear()
+        patientCards(reader, query).andExpect { jsonPath("$.total") { value(0) } }
+        examination(code, id, reader).andExpect { status { isNotFound() } }
+        editExamination(code, id, 1, mapOf("weight" to 79), other).andExpect { status { isNotFound() } }
+        history(code, reader).andExpect {
+            status { isOk() }
+            content { json("[]") }
+        }
+        patientCard(code, reader).andExpect { status { isOk() } }
+        assertEquals(0L, dashboard.summary("city")["total"])
+        val archived = jdbc.queryForMap("SELECT weight_kg, revision, archived_at FROM examinations WHERE id = ?", id)
+        assertEquals(0, BigDecimal("80").compareTo(archived["weight_kg"] as BigDecimal))
+        assertEquals(2, archived["revision"])
+        assertNotNull(archived["archived_at"])
+        assertEquals(1L, changeCount(id))
     }
 
     @AfterEach
@@ -786,6 +865,16 @@ class PatientImportJobTest : BaseIntegrationTest() {
             if (employee != null) cookie(employee)
         }
 
+    private fun archiveCard(code: String, employee: Cookie?) =
+        mvc.delete("/api/admin/patients/{patientCode}", code) {
+            if (employee != null) cookie(employee)
+        }
+
+    private fun archiveExamination(code: String, id: Long, employee: Cookie?) =
+        mvc.delete("/api/admin/patients/{patientCode}/examinations/{examinationId}", code, id) {
+            if (employee != null) cookie(employee)
+        }
+
     private fun examination(code: String, id: Long, employee: Cookie?) =
         mvc.get("/api/admin/patients/{patientCode}/examinations/{examinationId}", code, id) {
             if (employee != null) cookie(employee)
@@ -834,11 +923,11 @@ class PatientImportJobTest : BaseIntegrationTest() {
             ) + overrides)
         }
 
-    private fun login(email: String, vararg permissions: EmployeePermission): Cookie {
+    private fun login(email: String, vararg permissions: EmployeePermission, role: Role = Role.DOCTOR): Cookie {
         val password = "SyntheticTestPassword!"
         employees.save(EmployeeEntity(
             displayName = "Test Employee", login = email, passwordHash = passwords.encode(password),
-            permissions = permissions.toMutableSet(),
+            permissions = permissions.toMutableSet(), role = role,
         ))
         return assertNotNull(mvc.post("/api/auth/login") {
             contentType = MediaType.APPLICATION_JSON
@@ -879,7 +968,8 @@ class PatientImportJobTest : BaseIntegrationTest() {
     @TestConfiguration(proxyBeanMethods = false)
     @Import(UploadController::class, PatientImportService::class, ImportJobRepository::class, ImportStorage::class,
         ImportTemplate::class, PatientImportWriter::class, PatientImportWorker::class, PatientController::class,
-        PatientService::class, PatientCardRepository::class, ExaminationRepository::class)
+        PatientService::class, PatientCardRepository::class, ExaminationRepository::class,
+        PatientArchiveRepository::class, DashboardRepository::class)
     class ImportComponents
 
     companion object {

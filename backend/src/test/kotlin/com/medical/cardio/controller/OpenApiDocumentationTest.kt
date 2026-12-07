@@ -85,7 +85,7 @@ class OpenApiDocumentationTest {
                 assertEquals(protected, operation.path("security").any { it.has("cookieAuth") }, path)
             }
         }
-        assertEquals(25, operationCount)
+        assertEquals(27, operationCount)
         assertTrue(paths.path("/api/admin/dataset/schema").has("get"))
         assertTrue(paths.path("/api/admin/retrain").path("post")
             .path("requestBody").path("content").has("multipart/form-data"))
@@ -149,13 +149,20 @@ class OpenApiDocumentationTest {
         val createCard = paths.path("/api/admin/patients").path("post")
         assertFalse(paths.has("/api/admin/patients/cards"))
         assertFalse(createCard.has("requestBody"))
-        val cardDetails = paths.path("/api/admin/patients/{patientCode}").path("get")
+        val cardPath = paths.path("/api/admin/patients/{patientCode}")
+        val cardDetails = cardPath.path("get")
         assertEquals("#/components/schemas/PatientCardListItem",
             cardDetails.at("/responses/200/content/application~1json/schema/\$ref").asText())
         val examinationPath = paths.path("/api/admin/patients/{patientCode}/examinations/{examinationId}")
         assertEquals("#/components/schemas/ExaminationHistoryItem",
             examinationPath.path("get").at("/responses/200/content/application~1json/schema/\$ref").asText())
         val editExamination = examinationPath.path("patch")
+        for (resource in listOf(cardPath, examinationPath)) {
+            val archive = resource.path("delete")
+            assertTrue(archive.path("responses").has("204"))
+            assertFalse(archive.path("responses").has("409"))
+            assertTrue(archive.path("parameters").all { it.path("in").asText() == "path" })
+        }
         assertEquals("#/components/schemas/ExaminationEditRequest",
             editExamination.at("/requestBody/content/application~1json/schema/\$ref").asText())
         assertEquals("#/components/schemas/ExaminationHistoryItem",

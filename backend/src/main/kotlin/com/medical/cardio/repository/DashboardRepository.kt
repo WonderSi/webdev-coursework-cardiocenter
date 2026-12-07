@@ -10,7 +10,7 @@ data class DashboardAgeCount(val ageGroup: String, val gender: String, val count
 class DashboardRepository(private val jdbc: JdbcTemplate) {
     fun summary(modelKind: String): Map<String, Any?> = jdbc.queryForMap("""
         SELECT count(*) AS total, avg(age_years) AS average_age
-        FROM examinations
+        FROM active_examinations
         $RECORD_KIND_FILTER
     """.trimIndent(), modelKind == "city")
 
@@ -22,7 +22,7 @@ class DashboardRepository(private val jdbc: JdbcTemplate) {
     private fun byCode(modelKind: String, column: String, labels: Map<Int, String>): List<DashboardCount> =
         jdbc.query("""
             SELECT $column AS code, count(*) AS count
-            FROM examinations
+            FROM active_examinations
             $RECORD_KIND_FILTER
             GROUP BY code
         """.trimIndent(), { row, _ ->
@@ -35,7 +35,7 @@ class DashboardRepository(private val jdbc: JdbcTemplate) {
                     WHEN age_years < 50 THEN '40–49' WHEN age_years < 60 THEN '50–59'
                     WHEN age_years < 70 THEN '60–69' ELSE '70+' END AS age_group,
                gender_code, count(*) AS count
-        FROM examinations
+        FROM active_examinations
         $RECORD_KIND_FILTER AND age_years IS NOT NULL AND gender_code IS NOT NULL
         GROUP BY age_group, gender_code
     """.trimIndent(), { row, _ ->
@@ -48,7 +48,7 @@ class DashboardRepository(private val jdbc: JdbcTemplate) {
                     WHEN weight_kg / power(height_cm / 100.0, 2) < 25 THEN 'Нормальный'
                     WHEN weight_kg / power(height_cm / 100.0, 2) < 30 THEN 'Избыточный'
                     ELSE 'Ожирение' END AS name, count(*) AS count
-        FROM examinations
+        FROM active_examinations
         $RECORD_KIND_FILTER
         GROUP BY name
     """.trimIndent(), modelKind)
@@ -56,7 +56,7 @@ class DashboardRepository(private val jdbc: JdbcTemplate) {
     fun byLungDisease(modelKind: String): List<DashboardCount> = counts("""
         SELECT CASE chronic_lung_disease WHEN TRUE THEN 'Да' WHEN FALSE THEN 'Нет' ELSE 'Нет данных' END AS name,
                count(*) AS count
-        FROM examinations
+        FROM active_examinations
         $RECORD_KIND_FILTER
         GROUP BY name
     """.trimIndent(), modelKind)
@@ -65,7 +65,7 @@ class DashboardRepository(private val jdbc: JdbcTemplate) {
         SELECT count(glucose_mmol_l) AS glucose, count(cholesterol_mmol_l) AS cholesterol,
                count(hdl_mmol_l) AS hdl_cholesterol, count(ldl_mmol_l) AS ldl_cholesterol,
                count(triglycerides_mmol_l) AS triglycerides
-        FROM examinations
+        FROM active_examinations
         $RECORD_KIND_FILTER
     """.trimIndent(), modelKind == "city")
 

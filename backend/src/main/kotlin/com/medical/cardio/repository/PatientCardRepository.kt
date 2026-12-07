@@ -13,9 +13,14 @@ import java.time.OffsetDateTime
 internal class PatientCardRepository(private val jdbc: JdbcTemplate) {
     fun findByCode(patientCode: String): PatientCardListItem? =
         jdbc.query(
-            "SELECT patient_code, created_at, import_id FROM patients WHERE patient_code = ?",
+            "SELECT patient_code, created_at, import_id FROM patients WHERE patient_code = ? AND archived_at IS NULL",
             cardMapper, patientCode,
         ).singleOrNull()
+
+    fun lockActiveId(patientCode: String): Long? = jdbc.query(
+        "SELECT id FROM patients WHERE patient_code = ? AND archived_at IS NULL FOR SHARE",
+        RowMapper { row, _ -> row.getLong("id") }, patientCode,
+    ).singleOrNull()
 
     fun findPage(
         page: Int,
@@ -29,16 +34,17 @@ internal class PatientCardRepository(private val jdbc: JdbcTemplate) {
             "e.district_code = ?".takeIf { filters.districtCode != null },
         )
         val matchingExamination = examinationConditions.takeIf { it.isNotEmpty() }?.let {
-            "EXISTS (SELECT 1 FROM examinations e WHERE e.patient_id = p.id AND ${it.joinToString(" AND ")})"
+            "EXISTS (SELECT 1 FROM examinations e WHERE e.patient_id = p.id AND e.archived_at IS NULL AND ${it.joinToString(" AND ")})"
         }
         val conditions = listOfNotNull(
+            "p.archived_at IS NULL",
             "p.import_id = ?".takeIf { filters.importId != null },
             "p.patient_code = ?".takeIf { filters.patientCode != null },
             "p.import_id IS NULL".takeIf { filters.imported == false },
             "p.import_id IS NOT NULL".takeIf { filters.imported == true },
             matchingExamination,
         )
-        val filter = if (conditions.isEmpty()) "" else conditions.joinToString(" AND ", prefix = "WHERE ")
+        val filter = conditions.joinToString(" AND ", prefix = "WHERE ")
         val parameters = listOfNotNull<Any>(
             filters.importId, filters.patientCode, filters.observedFrom, filters.observedTo, filters.districtCode,
         ).toTypedArray()

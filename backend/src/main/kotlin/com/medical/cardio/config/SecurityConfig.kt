@@ -125,6 +125,8 @@ class SecurityConfig(
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.EDIT_PATIENTS.name)
             auth.requestMatchers(HttpMethod.PATCH, "/api/admin/patients/*/examinations/*")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.EDIT_PATIENTS.name)
+            auth.requestMatchers(HttpMethod.DELETE, "/api/admin/patients/*", "/api/admin/patients/*/examinations/*")
+                .hasRole("SUPER_ADMIN")
             auth.requestMatchers(
                 HttpMethod.GET, "/api/admin/patients", "/api/admin/patients/*",
                 "/api/admin/patients/*/examinations", "/api/admin/patients/*/examinations/*",

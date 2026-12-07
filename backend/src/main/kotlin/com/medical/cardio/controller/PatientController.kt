@@ -23,6 +23,7 @@ import org.springframework.http.CacheControl
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.context.SecurityContextHolder
+import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PatchMapping
 import org.springframework.web.bind.annotation.PathVariable
@@ -90,6 +91,21 @@ internal class PatientController(
     fun getCard(@PathVariable patientCode: String): ResponseEntity<PatientCardListItem> =
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.getCard(patientCode))
 
+    @Operation(summary = "Архивировать карточку пациента", description = "Доступно только SUPER_ADMIN. Карточка и её обследования исключаются из рабочих выборок.")
+    @ApiResponses(value = [
+        ApiResponse(responseCode = "204", description = "Карточка архивирована", content = [Content()]),
+        ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
+        ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
+        ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden"),
+        ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound"),
+    ])
+    @DeleteMapping("/{patientCode}")
+    fun archiveCard(@PathVariable patientCode: String): ResponseEntity<Void> {
+        val editor = SecurityContextHolder.getContext().authentication.name
+        patients.archiveCard(patientCode, editor)
+        return ResponseEntity.noContent().build()
+    }
+
     @Operation(
         summary = "Получить историю обследований пациента",
         description = "Возвращает обследования одной карточки по возрастанию даты начала и ID. Страницы нумеруются с нуля."
@@ -120,6 +136,24 @@ internal class PatientController(
     @GetMapping("/{patientCode}/examinations/{examinationId}")
     fun getExamination(@PathVariable patientCode: String, @PathVariable examinationId: Long): ResponseEntity<ExaminationHistoryItem> =
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.getExamination(patientCode, examinationId))
+
+    @Operation(summary = "Архивировать обследование", description = "Доступно только SUPER_ADMIN. Обследование исключается из истории и рабочих выборок.")
+    @ApiResponses(value = [
+        ApiResponse(responseCode = "204", description = "Обследование архивировано", content = [Content()]),
+        ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
+        ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
+        ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden"),
+        ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound"),
+    ])
+    @DeleteMapping("/{patientCode}/examinations/{examinationId}")
+    fun archiveExamination(
+        @PathVariable patientCode: String,
+        @PathVariable examinationId: Long,
+    ): ResponseEntity<Void> {
+        val editor = SecurityContextHolder.getContext().authentication.name
+        patients.archiveExamination(patientCode, examinationId, editor)
+        return ResponseEntity.noContent().build()
+    }
 
     @Operation(
         summary = "Исправить существующее обследование",

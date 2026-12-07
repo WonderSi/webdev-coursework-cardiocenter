@@ -23,11 +23,11 @@ internal class ExaminationRepository(private val jdbc: JdbcTemplate, private val
             LEFT JOIN LATERAL (
                 SELECT id, recorded_at, revision, $columns
                 FROM examinations
-                WHERE patient_id = patient.id
+                WHERE patient_id = patient.id AND archived_at IS NULL
                 ORDER BY observed_from, id
                 LIMIT ? OFFSET ?
             ) examination ON true
-            WHERE patient.patient_code = ?
+            WHERE patient.patient_code = ? AND patient.archived_at IS NULL
             ORDER BY examination.observed_from, examination.id
             """.trimIndent(),
             RowMapper { row, _ -> row.historyItem() },
@@ -41,22 +41,21 @@ internal class ExaminationRepository(private val jdbc: JdbcTemplate, private val
             """
             SELECT e.*
             FROM examinations e JOIN patients p ON p.id = e.patient_id
-            WHERE p.patient_code = ? AND e.id = ?
+            WHERE p.patient_code = ? AND e.id = ? AND p.archived_at IS NULL AND e.archived_at IS NULL
             """.trimIndent(),
             RowMapper { row, _ -> row.historyItem() },
             patientCode, examinationId,
         ).singleOrNull()
 
-    fun findForUpdate(patientCode: String, examinationId: Long): LockedExamination? =
+    fun findForUpdate(patientId: Long, examinationId: Long): ExaminationHistoryItem? =
         jdbc.query(
             """
-            SELECT e.*
-            FROM examinations e JOIN patients p ON p.id = e.patient_id
-            WHERE p.patient_code = ? AND e.id = ?
-            FOR UPDATE OF e
+            SELECT * FROM examinations
+            WHERE patient_id = ? AND id = ? AND archived_at IS NULL
+            FOR UPDATE
             """.trimIndent(),
-            RowMapper { row, _ -> LockedExamination(row.getLong("patient_id"), checkNotNull(row.historyItem())) },
-            patientCode, examinationId,
+            RowMapper { row, _ -> row.historyItem() },
+            patientId, examinationId,
         ).singleOrNull()
 
     fun updateIfChanged(examinationId: Long, changes: Map<String, Any?>): ExaminationHistoryItem? {
@@ -88,15 +87,13 @@ internal class ExaminationRepository(private val jdbc: JdbcTemplate, private val
         check(written == 1) { "Could not record the examination change" }
     }
 
-    fun insertManual(patientCode: String, login: String, values: ExaminationValues): Boolean =
+    fun insertManual(patientId: Long, login: String, values: ExaminationValues): Boolean =
         jdbc.update(
             """
             INSERT INTO examinations (patient_id, recorded_by, $columns)
-            SELECT patient.id, employee.id, $placeholders
-            FROM patients patient JOIN employees employee ON employee.login = ?
-            WHERE patient.patient_code = ?
+            SELECT ?, id, $placeholders FROM employees WHERE login = ?
             """.trimIndent(),
-            *parameters(values).plus(listOf(login, patientCode)).toTypedArray(),
+            *(listOf(patientId) + parameters(values) + login).toTypedArray(),
         ) == 1
 
     fun insertImported(rows: List<ImportObservation>, importId: Long, owner: Long) {
@@ -164,5 +161,3 @@ internal class ExaminationRepository(private val jdbc: JdbcTemplate, private val
         val placeholders = fields.joinToString(", ") { "?" }
     }
 }
-
-internal data class LockedExamination(val patientId: Long, val item: ExaminationHistoryItem)

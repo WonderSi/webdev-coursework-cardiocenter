@@ -12,21 +12,17 @@ import kotlin.test.assertFailsWith
 
 class DatabaseSchemaV2MigrationTest {
     @Test
-    fun `fresh v2 migration runs once and enforces data constraints`() {
+    fun `schema upgrade keeps existing examinations active and enforces data constraints`() {
         PostgresTestContainer().use { postgres ->
             val jdbc = JdbcTemplate(postgres.dataSource)
             val initial = Flyway.configure()
                 .dataSource(postgres.dataSource)
                 .locations("classpath:db/migration")
-                .target("1")
+                .target("2")
                 .load()
-            assertEquals(1, initial.migrate().migrationsExecuted)
+            assertEquals(2, initial.migrate().migrationsExecuted)
             jdbc.update("INSERT INTO employees (display_name, login, password_hash) VALUES ('Doctor', 'fixture', 'unused')")
             val flyway = Flyway.configure().dataSource(postgres.dataSource).load()
-            assertEquals(1, flyway.migrate().migrationsExecuted)
-            assertEquals("2", flyway.info().current().version.toString())
-            flyway.validate()
-            assertEquals(0, flyway.migrate().migrationsExecuted)
             assertEquals(
                 16L,
                 jdbc.queryForObject(
@@ -57,6 +53,15 @@ class DatabaseSchemaV2MigrationTest {
             """.trimIndent()
             assertEquals(1, jdbc.update(insertExamination, 1L, 1L, 2))
             assertEquals(1, jdbc.update(insertExamination, 1L, null, null))
+            assertEquals(1, flyway.migrate().migrationsExecuted)
+            assertEquals("3", flyway.info().current().version.toString())
+            flyway.validate()
+            assertEquals(0, flyway.migrate().migrationsExecuted)
+            assertEquals(2L, jdbc.queryForObject("SELECT count(*) FROM active_examinations", Long::class.javaObjectType))
+            assertEquals(0L, jdbc.queryForObject(
+                "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND column_name LIKE 'duplicate_of_%'",
+                Long::class.javaObjectType,
+            ))
 
             val wrongImport = assertFailsWith<DataIntegrityViolationException> {
                 jdbc.update(insertExamination, 1L, 2L, 2)

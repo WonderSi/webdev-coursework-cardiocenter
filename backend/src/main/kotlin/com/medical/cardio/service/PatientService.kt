@@ -7,6 +7,7 @@ import com.medical.cardio.dto.PatientCardFilters
 import com.medical.cardio.dto.PatientCardListItem
 import com.medical.cardio.dto.PatientCardsPage
 import com.medical.cardio.repository.ExaminationRepository
+import com.medical.cardio.repository.PatientArchiveRepository
 import com.medical.cardio.repository.PatientCardRepository
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
@@ -23,6 +24,7 @@ import java.math.BigDecimal
 internal class PatientService(
     private val cards: PatientCardRepository,
     private val examinations: ExaminationRepository,
+    private val archives: PatientArchiveRepository,
     private val caches: ObjectProvider<CacheManager>,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -39,7 +41,7 @@ internal class PatientService(
         }
         val direction = Sort.Direction.fromOptionalString(sort).orElse(null)
             ?: invalidExaminationField("sort", "Укажите порядок asc или desc.")
-        return cards.findPage(page, size, direction, filters.copy(patientCode = filters.patientCode?.let(::normalizeCardCode)))
+        return cards.findPage(page, size, direction, filters.copy(patientCode = filters.patientCode?.let { normalizeCardCode(it) }))
     }
 
     fun createCard(login: String): String =
@@ -59,6 +61,25 @@ internal class PatientService(
         examinations.findByCardAndId(normalizeCardCode(patientCode), examinationId)
             ?: throw NoSuchElementException("Examination not found")
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun archiveCard(patientCode: String, editor: String) {
+        val code = normalizeCardCode(patientCode)
+        val target = archives.lockCard(code) ?: throw NoSuchElementException("Patient card not found")
+        if (target.archived) return
+        archives.archiveCard(target.id, editor)
+        clearDashboardAfterCommit()
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun archiveExamination(patientCode: String, examinationId: Long, editor: String) {
+        val code = normalizeCardCode(patientCode)
+        val patientId = cards.lockActiveId(code) ?: throw NoSuchElementException("Patient card not found")
+        val archived = archives.lockExamination(patientId, examinationId) ?: throw NoSuchElementException("Examination not found")
+        if (archived) return
+        archives.archiveExamination(examinationId, editor)
+        clearDashboardAfterCommit()
+    }
+
     @Transactional(rollbackFor = [Exception::class])
     fun editExamination(
         patientCode: String,
@@ -69,18 +90,18 @@ internal class PatientService(
         val code = normalizeCardCode(patientCode)
         val revision = ExaminationEdit.revision(request.revision)
         val changes = ExaminationEdit.parse(request.changes)
-        val current = examinations.findForUpdate(code, examinationId) ?: throw NoSuchElementException("Examination not found")
-        if (current.item.revision != revision) throw ExaminationRevisionConflictException()
+        val patientId = cards.lockActiveId(code) ?: throw NoSuchElementException("Patient card not found")
+        val current = examinations.findForUpdate(patientId, examinationId) ?: throw NoSuchElementException("Examination not found")
+        if (current.revision != revision) throw ExaminationRevisionConflictException()
 
-        ExaminationEdit.validateUnits(changes, current.item)
-        val updated = examinations.updateIfChanged(examinationId, changes) ?: return current.item
-        examinations.recordChange(current.patientId, current.item, updated, editor)
-        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
-            override fun afterCommit() = clearDashboardCache()
-        })
+        ExaminationEdit.validateUnits(changes, current)
+        val updated = examinations.updateIfChanged(examinationId, changes) ?: return current
+        examinations.recordChange(patientId, current, updated, editor)
+        clearDashboardAfterCommit()
         return updated
     }
 
+    @Transactional
     fun append(patientCode: String, request: ManualExaminationRequest, login: String) {
         val code = normalizeCardCode(patientCode)
         if (request.patientCode != null) {
@@ -124,10 +145,17 @@ internal class PatientService(
             invalidExaminationField(input.getValue(exception.field).first, exception.message.orEmpty())
         }
 
-        if (!examinations.insertManual(code, login, values)) {
-            throw NoSuchElementException("Patient card not found")
+        val patientId = cards.lockActiveId(code) ?: throw NoSuchElementException("Patient card not found")
+        if (!examinations.insertManual(patientId, login, values)) {
+            throw NoSuchElementException("Employee not found")
         }
-        clearDashboardCache()
+        clearDashboardAfterCommit()
+    }
+
+    private fun clearDashboardAfterCommit() {
+        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+            override fun afterCommit() = clearDashboardCache()
+        })
     }
 
     private fun clearDashboardCache() {
@@ -140,8 +168,8 @@ internal class PatientService(
         if (size !in 1..100) invalidExaminationField("size", "Размер страницы должен быть от 1 до 100.")
     }
 
-    private fun normalizeCardCode(raw: String?): String {
-        val code = raw?.trim().orEmpty()
+    private fun normalizeCardCode(raw: String): String {
+        val code = raw.trim()
         if (code.length !in 1..100 || code.any { it.isISOControl() }) {
             invalidExaminationField("patientCode", "Укажите код карточки длиной от 1 до 100 символов.")
         }
