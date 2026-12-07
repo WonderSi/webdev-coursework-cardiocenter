@@ -1,12 +1,15 @@
 package com.medical.cardio.controller
 
+import com.medical.cardio.dto.ExaminationEditRequest
 import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.dto.ManualExaminationRequest
 import com.medical.cardio.dto.PatientCardFilters
+import com.medical.cardio.dto.PatientCardListItem
 import com.medical.cardio.dto.PatientCardResponse
 import com.medical.cardio.dto.PatientCardsPage
 import com.medical.cardio.service.ExaminationFields
 import com.medical.cardio.service.PatientService
+import com.medical.cardio.service.invalidExaminationField
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.Parameter
 import io.swagger.v3.oas.annotations.media.Content
@@ -15,11 +18,13 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse
 import io.swagger.v3.oas.annotations.responses.ApiResponses
 import io.swagger.v3.oas.annotations.security.SecurityRequirement
 import io.swagger.v3.oas.annotations.tags.Tag
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.CacheControl
-import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PatchMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
@@ -73,6 +78,18 @@ internal class PatientController(
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.listCards(page, size, sort, filters))
     }
 
+    @Operation(summary = "Получить карточку пациента", description = "Возвращает постоянный код и сведения о создании карточки.")
+    @ApiResponses(value = [
+        ApiResponse(responseCode = "200", description = "Карточка пациента", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
+        ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
+        ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden"),
+        ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound"),
+    ])
+    @GetMapping("/{patientCode}")
+    fun getCard(@PathVariable patientCode: String): ResponseEntity<PatientCardListItem> =
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.getCard(patientCode))
+
     @Operation(
         summary = "Получить историю обследований пациента",
         description = "Возвращает обследования одной карточки по возрастанию даты начала и ID. Страницы нумеруются с нуля."
@@ -92,26 +109,67 @@ internal class PatientController(
     ): ResponseEntity<List<ExaminationHistoryItem>> =
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.history(patientCode, page, size))
 
+    @Operation(summary = "Получить обследование", description = "Возвращает поля и актуальную версию одного обследования выбранной карточки.")
+    @ApiResponses(value = [
+        ApiResponse(responseCode = "200", description = "Обследование", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
+        ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
+        ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden"),
+        ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound"),
+    ])
+    @GetMapping("/{patientCode}/examinations/{examinationId}")
+    fun getExamination(@PathVariable patientCode: String, @PathVariable examinationId: Long): ResponseEntity<ExaminationHistoryItem> =
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(patients.getExamination(patientCode, examinationId))
+
     @Operation(
-        summary = "Создать карточку пациента",
-        description = "Создаёт карточку от имени текущего сотрудника и возвращает её постоянный код."
+        summary = "Исправить существующее обследование",
+        description = "Передайте revision из истории и только изменяемые поля в changes. " +
+            "Дату заменяют через examinationDate или через обе границы periodStart и periodEnd. " +
+            "Если версия записи изменилась, заново загрузите историю."
     )
     @ApiResponses(value = [
-        ApiResponse(responseCode = "201", description = "Карточка создана", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "200", description = "Обследование с актуальной версией", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
+        ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
+        ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden"),
+        ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound"),
+        ApiResponse(responseCode = "409", ref = "#/components/responses/ExaminationRevisionConflict"),
+    ])
+    @PatchMapping("/{patientCode}/examinations/{examinationId}", consumes = [MediaType.APPLICATION_JSON_VALUE])
+    fun editExamination(
+        @PathVariable patientCode: String,
+        @PathVariable examinationId: Long,
+        @RequestBody request: ExaminationEditRequest,
+    ): ResponseEntity<ExaminationHistoryItem> {
+        val editor = SecurityContextHolder.getContext().authentication.name
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(patients.editExamination(patientCode, examinationId, request, editor))
+    }
+
+    @Operation(
+        summary = "Создать карточку пациента",
+        description = "Принимает запрос без тела, создаёт карточку от имени текущего сотрудника и возвращает её постоянный код."
+    )
+    @ApiResponses(value = [
+        ApiResponse(responseCode = "200", description = "Карточка создана", useReturnTypeSchema = true),
+        ApiResponse(responseCode = "400", ref = "#/components/responses/BadRequest"),
         ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
         ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden"),
         ApiResponse(responseCode = "404", ref = "#/components/responses/NotFound")
     ])
-    @PostMapping("/cards")
-    fun createCard(): ResponseEntity<PatientCardResponse> {
+    @PostMapping
+    fun createCard(@Parameter(hidden = true) request: HttpServletRequest): ResponseEntity<PatientCardResponse> {
+        if (request.inputStream.read() != -1) {
+            invalidExaminationField("body", "Для создания карточки отправьте запрос без тела.")
+        }
         val login = SecurityContextHolder.getContext().authentication.name
         val patientCode = patients.createCard(login)
-        return ResponseEntity.status(HttpStatus.CREATED).body(PatientCardResponse(patientCode))
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(PatientCardResponse(patientCode))
     }
 
     @Operation(
         summary = "Добавить обследование к карточке пациента",
-        description = "Сохраняет обследование от имени текущего сотрудника. Передайте patientCode и либо examinationDate, либо обе границы periodStart и periodEnd. Формат даты YYYY-MM-DD."
+        description = "Код карточки указывается в адресе. В теле передайте examinationDate или обе границы periodStart и periodEnd. Формат даты YYYY-MM-DD."
     )
     @ApiResponses(value = [
         ApiResponse(responseCode = "200", description = "Обследование сохранено, тело ответа отсутствует", content = [Content()]),
@@ -120,10 +178,13 @@ internal class PatientController(
         ApiResponse(responseCode = "401", ref = "#/components/responses/Unauthorized"),
         ApiResponse(responseCode = "403", ref = "#/components/responses/Forbidden")
     ])
-    @PostMapping
-    fun appendExamination(@RequestBody request: ManualExaminationRequest): ResponseEntity<Void> {
+    @PostMapping("/{patientCode}/examinations", consumes = [MediaType.APPLICATION_JSON_VALUE])
+    fun appendExamination(
+        @PathVariable patientCode: String,
+        @RequestBody request: ManualExaminationRequest,
+    ): ResponseEntity<Void> {
         val login = SecurityContextHolder.getContext().authentication.name
-        patients.append(request, login)
+        patients.append(patientCode, request, login)
         return ResponseEntity.ok().build()
     }
 }

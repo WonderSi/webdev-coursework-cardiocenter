@@ -11,13 +11,13 @@ internal object ExaminationFields {
         if (end < start) invalidExaminationField("observed_to", "Конец периода раньше начала.")
         return ExaminationValues(
             start, end,
-            integer(values, "age_years", MedicalConstraints.AGE_MIN..MedicalConstraints.AGE_MAX),
-            integer(values, "gender_code", 1..2),
-            integer(values, "district_code", 1..6),
-            integer(values, "profession_code", 1..13),
-            integer(values, "alcohol_code", 0..2),
-            integer(values, "chronic_lung_disease", 0..1) == 1,
-            numericColumns.associateWith { field -> decimal(values, field) },
+            parseInteger("age_years", values["age_years"].orEmpty()),
+            parseInteger("gender_code", values["gender_code"].orEmpty()),
+            parseInteger("district_code", values["district_code"].orEmpty()),
+            parseInteger("profession_code", values["profession_code"].orEmpty()),
+            parseInteger("alcohol_code", values["alcohol_code"].orEmpty()),
+            parseInteger("chronic_lung_disease", values["chronic_lung_disease"].orEmpty()) == 1,
+            numericColumns.associateWith { field -> parseDecimal(field, values[field].orEmpty()) },
             unit(values, "apolipoprotein_a"),
             unit(values, "apolipoprotein_b"),
         )
@@ -45,17 +45,18 @@ internal object ExaminationFields {
         return runCatching { LocalDate.parse(raw) }.getOrElse { invalidExaminationField(field, "Укажите существующую календарную дату.") }
     }
 
-    private fun integer(values: Map<String, String>, field: String, allowed: IntRange): Int {
-        val number = values[field].orEmpty().toBigDecimalOrNull()
+    fun parseInteger(field: String, raw: String, offset: Int = 0): Int {
+        val range = integerRanges.getValue(field)
+        val allowed = (range.first + offset)..(range.last + offset)
+        val number = raw.toBigDecimalOrNull()
         if (number == null || number !in allowed.first.toBigDecimal()..allowed.last.toBigDecimal() ||
             number.stripTrailingZeros().scale() > 0) {
             invalidExaminationField(field, "Укажите целое число от ${allowed.first} до ${allowed.last}.")
         }
-        return number.toInt()
+        return number.toInt() - offset
     }
 
-    private fun decimal(values: Map<String, String>, field: String): BigDecimal? {
-        val raw = values[field].orEmpty()
+    fun parseDecimal(field: String, raw: String): BigDecimal? {
         if (raw.isEmpty() && field !in requiredColumns) return null
         val number = raw.toBigDecimalOrNull() ?: invalidExaminationField(field, "Укажите число.")
         if (number.scale() !in -16..16 || number.precision() > 24) {
@@ -82,6 +83,14 @@ internal object ExaminationFields {
         "profession_code", "alcohol_code", "chronic_lung_disease", "height_cm", "weight_kg",
     )
     val columns = (requiredColumns + numericColumns + listOf("apolipoprotein_a_unit", "apolipoprotein_b_unit")).distinct()
+    private val integerRanges = mapOf(
+        "age_years" to MedicalConstraints.AGE_MIN..MedicalConstraints.AGE_MAX,
+        "gender_code" to 1..2,
+        "district_code" to 1..6,
+        "profession_code" to 1..13,
+        "alcohol_code" to 0..2,
+        "chronic_lung_disease" to 0..1,
+    )
     private val measurementRanges = mapOf(
         "height_cm" to MedicalConstraints.HEIGHT_MIN.toBigDecimal()..MedicalConstraints.HEIGHT_MAX.toBigDecimal(),
         "weight_kg" to MedicalConstraints.WEIGHT_MIN.toBigDecimal()..MedicalConstraints.WEIGHT_MAX.toBigDecimal(),

@@ -1,8 +1,10 @@
 package com.medical.cardio.service
 
+import com.medical.cardio.dto.ExaminationEditRequest
 import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.dto.ManualExaminationRequest
 import com.medical.cardio.dto.PatientCardFilters
+import com.medical.cardio.dto.PatientCardListItem
 import com.medical.cardio.dto.PatientCardsPage
 import com.medical.cardio.repository.ExaminationRepository
 import com.medical.cardio.repository.PatientCardRepository
@@ -13,6 +15,8 @@ import org.springframework.data.domain.Sort
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.math.BigDecimal
 
 @Service
@@ -41,6 +45,9 @@ internal class PatientService(
     fun createCard(login: String): String =
         cards.insertManual(login) ?: throw NoSuchElementException("Employee not found")
 
+    fun getCard(patientCode: String): PatientCardListItem =
+        cards.findByCode(normalizeCardCode(patientCode)) ?: throw NoSuchElementException("Patient card not found")
+
     fun history(patientCode: String, page: Int, size: Int): List<ExaminationHistoryItem> {
         val code = normalizeCardCode(patientCode)
         validatePage(page, size)
@@ -48,8 +55,37 @@ internal class PatientService(
             ?: throw NoSuchElementException("Patient card not found")
     }
 
-    fun append(request: ManualExaminationRequest, login: String) {
-        val code = normalizeCardCode(request.patientCode)
+    fun getExamination(patientCode: String, examinationId: Long): ExaminationHistoryItem =
+        examinations.findByCardAndId(normalizeCardCode(patientCode), examinationId)
+            ?: throw NoSuchElementException("Examination not found")
+
+    @Transactional(rollbackFor = [Exception::class])
+    fun editExamination(
+        patientCode: String,
+        examinationId: Long,
+        request: ExaminationEditRequest,
+        editor: String,
+    ): ExaminationHistoryItem {
+        val code = normalizeCardCode(patientCode)
+        val revision = ExaminationEdit.revision(request.revision)
+        val changes = ExaminationEdit.parse(request.changes)
+        val current = examinations.findForUpdate(code, examinationId) ?: throw NoSuchElementException("Examination not found")
+        if (current.item.revision != revision) throw ExaminationRevisionConflictException()
+
+        ExaminationEdit.validateUnits(changes, current.item)
+        val updated = examinations.updateIfChanged(examinationId, changes) ?: return current.item
+        examinations.recordChange(current.patientId, current.item, updated, editor)
+        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+            override fun afterCommit() = clearDashboardCache()
+        })
+        return updated
+    }
+
+    fun append(patientCode: String, request: ManualExaminationRequest, login: String) {
+        val code = normalizeCardCode(patientCode)
+        if (request.patientCode != null) {
+            invalidExaminationField("patientCode", "Код карточки передаётся в адресе запроса.")
+        }
         val date = request.examinationDate
         if (date != null && (request.periodStart != null || request.periodEnd != null)) {
             invalidExaminationField("examinationDate", "Укажите одну дату обследования или обе границы периода.")
@@ -91,6 +127,10 @@ internal class PatientService(
         if (!examinations.insertManual(code, login, values)) {
             throw NoSuchElementException("Patient card not found")
         }
+        clearDashboardCache()
+    }
+
+    private fun clearDashboardCache() {
         runCatching { caches.ifAvailable?.getCache("dashboard-stats")?.clear() }
             .onFailure { log.warn("Could not clear dashboard cache after saving an examination") }
     }

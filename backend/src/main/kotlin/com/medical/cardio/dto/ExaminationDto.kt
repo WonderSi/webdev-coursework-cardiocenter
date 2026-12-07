@@ -1,5 +1,6 @@
 package com.medical.cardio.dto
 
+import com.fasterxml.jackson.databind.JsonNode
 import io.swagger.v3.oas.annotations.media.Schema
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -35,7 +36,7 @@ internal data class PatientCardFilters(
 )
 
 data class ManualExaminationRequest(
-    @field:Schema(description = "Код существующей карточки", example = "P-17", requiredMode = Schema.RequiredMode.REQUIRED)
+    @field:Schema(hidden = true)
     val patientCode: String? = null,
     @field:Schema(description = "Дата обследования за один день. Передаётся отдельно от границ периода.", format = "date")
     val examinationDate: String? = null,
@@ -71,6 +72,15 @@ data class ManualExaminationRequest(
     val ldlCholesterol: BigDecimal? = null,
     @field:Schema(description = "Триглицериды, ммоль/л")
     val triglycerides: BigDecimal? = null,
+)
+
+data class ExaminationEditRequest(
+    @field:Schema(description = "Версия обследования из истории", type = "integer", format = "int32", minimum = "1", example = "1",
+        requiredMode = Schema.RequiredMode.REQUIRED)
+    val revision: JsonNode? = null,
+    @field:Schema(description = "Изменяемые поля обследования. Для очистки необязательного поля передаётся null.",
+        example = """{"weight": 78.5}""", requiredMode = Schema.RequiredMode.REQUIRED)
+    val changes: Map<String, JsonNode?> = emptyMap(),
 )
 
 data class ExaminationHistoryItem(

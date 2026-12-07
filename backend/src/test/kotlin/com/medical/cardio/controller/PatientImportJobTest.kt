@@ -3,6 +3,7 @@ package com.medical.cardio.controller
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.medical.cardio.BaseIntegrationTest
+import com.medical.cardio.dto.ExaminationEditRequest
 import com.medical.cardio.entity.EmployeeEntity
 import com.medical.cardio.entity.EmployeePermission
 import com.medical.cardio.repository.ExaminationRepository
@@ -37,6 +38,7 @@ import org.springframework.cache.Cache
 import org.springframework.cache.CacheManager
 import org.springframework.context.annotation.Import
 import org.springframework.core.NestedExceptionUtils
+import org.springframework.dao.DataAccessException
 import org.springframework.http.MediaType
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.mock.web.MockMultipartFile
@@ -48,6 +50,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 import org.springframework.test.web.servlet.multipart
+import org.springframework.test.web.servlet.patch
 import org.springframework.test.web.servlet.post
 import java.io.ByteArrayOutputStream
 import java.math.BigDecimal
@@ -71,6 +74,7 @@ class PatientImportJobTest : BaseIntegrationTest() {
     @Autowired private lateinit var jdbc: JdbcTemplate
     @Autowired private lateinit var employees: EmployeeRepository
     @Autowired private lateinit var passwords: PasswordEncoder
+    @Autowired private lateinit var patients: PatientService
     @Autowired private lateinit var worker: PatientImportWorker
     @Autowired private lateinit var writer: PatientImportWriter
     @Autowired private lateinit var jobs: ImportJobRepository
@@ -89,6 +93,11 @@ class PatientImportJobTest : BaseIntegrationTest() {
     @AfterEach
     fun cleanUp() {
         jdbc.update("""
+            DELETE FROM clinical_changes USING patients, employees
+            WHERE clinical_changes.patient_id = patients.id AND patients.created_by = employees.id
+              AND employees.login LIKE 'import-%@example.invalid'
+        """.trimIndent())
+        jdbc.update("""
             DELETE FROM examinations USING patients, employees
             WHERE examinations.patient_id = patients.id AND patients.created_by = employees.id
               AND employees.login LIKE 'import-%@example.invalid'
@@ -106,9 +115,169 @@ class PatientImportJobTest : BaseIntegrationTest() {
     }
 
     @Test
+    fun `a reader can open a card and an individual examination under its own card only`() {
+        val imported = importCard()
+        val id = examinationId(imported)
+        val emptyCard = createCard(other)
+
+        patientCard(emptyCard, null).andExpect { status { isUnauthorized() } }
+        patientCard(emptyCard, other).andExpect { status { isForbidden() } }
+        patientCard(emptyCard, reader).andExpect {
+            status { isOk() }
+            header { string("Cache-Control", "no-store") }
+            jsonPath("$.patientCode") { value(emptyCard) }
+            jsonPath("$.createdAt") { isString() }
+            jsonPath("$.importId") { value(nullValue()) }
+        }
+        patientCard("P-missing", reader).andExpect { status { isNotFound() } }
+
+        examination(imported, id, null).andExpect { status { isUnauthorized() } }
+        examination(imported, id, other).andExpect { status { isForbidden() } }
+        examination(imported, id, reader).andExpect {
+            status { isOk() }
+            header { string("Cache-Control", "no-store") }
+            jsonPath("$.id") { value(id) }
+            jsonPath("$.revision") { value(1) }
+            jsonPath("$.examinationDate") { value("2026-03-01") }
+            jsonPath("$.weight") { value(80) }
+        }
+        examination(emptyCard, id, reader).andExpect { status { isNotFound() } }
+        examination(imported, Long.MAX_VALUE, reader).andExpect { status { isNotFound() } }
+    }
+
+    @Test
+    fun `editing an imported examination records who corrected it and rejects a stale revision`() {
+        val code = importCard()
+        val examinationId = examinationId(code)
+        val cache = mock<Cache>()
+        whenever(cacheManager.getCache("dashboard-stats")).thenReturn(cache)
+        val before = jdbc.queryForMap("SELECT import_id, file_row, recorded_by, recorded_at FROM examinations WHERE id = ?", examinationId)
+
+        editExamination(code, examinationId, 1, mapOf("weight" to BigDecimal("78.5")), other).andExpect {
+            status { isOk() }
+            header { string("Cache-Control", "no-store") }
+            jsonPath("$.id") { value(examinationId) }
+            jsonPath("$.revision") { value(2) }
+            jsonPath("$.weight") { value(78.5) }
+            jsonPath("$.height") { value(175) }
+            jsonPath("$.examinationDate") { value("2026-03-01") }
+        }
+        verify(cache).clear()
+        editExamination(code, examinationId, 1, mapOf("weight" to 81), other).andExpect {
+            status { isConflict() }
+            jsonPath("$.code") { value("EXAMINATION_REVISION_CONFLICT") }
+        }
+        editExamination(code, examinationId, 2, mapOf("weight" to BigDecimal("78.50")), other).andExpect {
+            status { isOk() }
+            jsonPath("$.revision") { value(2) }
+        }
+        history(code, reader).andExpect {
+            status { isOk() }
+            jsonPath("$[0].revision") { value(2) }
+            jsonPath("$[0].weight") { value(78.5) }
+        }
+        examination(code, examinationId, reader).andExpect {
+            status { isOk() }
+            jsonPath("$.revision") { value(2) }
+            jsonPath("$.weight") { value(78.5) }
+        }
+        assertEquals(before, jdbc.queryForMap("SELECT import_id, file_row, recorded_by, recorded_at FROM examinations WHERE id = ?", examinationId))
+        val change = jdbc.queryForMap("""
+            SELECT e.login, c.before_values ->> 'weight' AS before, c.after_values ->> 'weight' AS after
+            FROM clinical_changes c JOIN employees e ON e.id = c.changed_by
+            WHERE c.examination_id = ?
+        """.trimIndent(), examinationId)
+        assertEquals("import-other@example.invalid", change["login"])
+        assertEquals("80", change["before"])
+        assertEquals("78.5", change["after"])
+    }
+
+    @Test
+    fun `editing checks access, card ownership, fields and mandatory values`() {
+        val code = importCard()
+        val examinationId = examinationId(code)
+        val otherCode = createCard(other)
+        val validChange = mapOf("weight" to 79)
+        editExamination(code, examinationId, 1, validChange, null).andExpect { status { isUnauthorized() } }
+        editExamination(code, examinationId, 1, validChange, reader).andExpect { status { isForbidden() } }
+        editExamination(otherCode, examinationId, 1, validChange, other).andExpect { status { isNotFound() } }
+
+        for ((field, value) in mapOf("weight" to null, "region" to 7, "patientId" to 99, "periodStart" to "2026-03-10")) {
+            editExamination(code, examinationId, 1, mapOf(field to value), other).andExpect {
+                status { isBadRequest() }
+                jsonPath("$.errors[0].field") { value("changes.${if (field == "periodStart") "periodEnd" else field}") }
+            }
+        }
+        editExamination(code, examinationId, 0, validChange, other).andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].field") { value("revision") }
+        }
+        editExamination(code, examinationId, 1, mapOf("apolipoproteinA" to 1.2), other).andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].field") { value("changes.apolipoproteinAUnit") }
+        }
+        assertEquals(0L, changeCount(examinationId))
+    }
+
+    @Test
+    fun `editing can replace dates and clear paired optional values`() {
+        val code = importCard()
+        val examinationId = examinationId(code)
+        val changes = mapOf(
+            "periodStart" to "2026-03-10", "periodEnd" to "2026-03-20", "region" to 3,
+            "apolipoproteinB" to 1.2, "apolipoproteinBUnit" to "г/л",
+        )
+        editExamination(code, examinationId, 1, changes, other).andExpect {
+            status { isOk() }
+            jsonPath("$.periodStart") { value("2026-03-10") }
+            jsonPath("$.periodEnd") { value("2026-03-20") }
+            jsonPath("$.region") { value(3) }
+            jsonPath("$.apolipoproteinBUnit") { value("г/л") }
+        }
+        editExamination(code, examinationId, 2, mapOf("apolipoproteinB" to null), other).andExpect {
+            status { isBadRequest() }
+        }
+        val cleared = mapOf("examinationDate" to "2026-03-15", "apolipoproteinB" to null, "apolipoproteinBUnit" to null)
+        editExamination(code, examinationId, 2, cleared, other).andExpect {
+            status { isOk() }
+            jsonPath("$.revision") { value(3) }
+            jsonPath("$.examinationDate") { value("2026-03-15") }
+            jsonPath("$.apolipoproteinB") { value(nullValue()) }
+            jsonPath("$.apolipoproteinBUnit") { value(nullValue()) }
+        }
+        assertEquals(2L, changeCount(examinationId))
+    }
+
+    @Test
+    fun `examination correction rolls back if the revision cannot be recorded in the journal`() {
+        val code = importCard()
+        val examinationId = examinationId(code)
+        val request = json.readValue("""{"revision":1,"changes":{"weight":79}}""", ExaminationEditRequest::class.java)
+
+        val failure = assertFailsWith<DataAccessException> {
+            patients.editExamination(code, examinationId, request, "missing-editor@example.invalid")
+        }
+        assertEquals("Could not record the examination change", failure.mostSpecificCause.message)
+        history(code, reader).andExpect {
+            status { isOk() }
+            jsonPath("$[0].weight") { value(80) }
+            jsonPath("$[0].revision") { value(1) }
+        }
+        assertEquals(0L, changeCount(examinationId))
+    }
+
+    @Test
     fun `employee can create an empty patient card and append examinations to it`() {
-        mvc.post("/api/admin/patients/cards").andExpect { status { isUnauthorized() } }
-        mvc.post("/api/admin/patients/cards") { cookie(owner) }.andExpect { status { isForbidden() } }
+        mvc.post("/api/admin/patients").andExpect { status { isUnauthorized() } }
+        mvc.post("/api/admin/patients") { cookie(owner) }.andExpect { status { isForbidden() } }
+        mvc.post("/api/admin/patients") {
+            cookie(other)
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"patientCode":"P-1","examinationDate":"2026-04-04"}"""
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.errors[0].field") { value("body") }
+        }
         assertCounts(0, 0, 0)
 
         val importedCode = importCard()
@@ -411,7 +580,7 @@ class PatientImportJobTest : BaseIntegrationTest() {
             jsonPath("$.code") { value("NOT_FOUND") }
         }
         val invalid = listOf(
-            "patientCode" to (validDate + ("patientCode" to " ")),
+            "patientCode" to (validDate + ("patientCode" to "P-999")),
             "periodStart" to emptyMap(),
             "periodEnd" to mapOf("periodStart" to "2026-04-01"),
             "periodEnd" to mapOf("periodStart" to "2026-04-01", "periodEnd" to "2026-03-30"),
@@ -601,8 +770,8 @@ class PatientImportJobTest : BaseIntegrationTest() {
     }
 
     private fun createCard(employee: Cookie): String {
-        val response = mvc.post("/api/admin/patients/cards") { cookie(employee) }
-            .andExpect { status { isCreated() } }.andReturn().response
+        val response = mvc.post("/api/admin/patients") { cookie(employee) }
+            .andExpect { status { isOk() } }.andReturn().response
         return json.readTree(response.contentAsByteArray).path("patientCode").asText()
     }
 
@@ -610,6 +779,32 @@ class PatientImportJobTest : BaseIntegrationTest() {
         mvc.get("/api/admin/patients") {
             if (employee != null) cookie(employee)
             query.forEach { (name, value) -> param(name, value) }
+        }
+
+    private fun patientCard(code: String, employee: Cookie?) =
+        mvc.get("/api/admin/patients/{patientCode}", code) {
+            if (employee != null) cookie(employee)
+        }
+
+    private fun examination(code: String, id: Long, employee: Cookie?) =
+        mvc.get("/api/admin/patients/{patientCode}/examinations/{examinationId}", code, id) {
+            if (employee != null) cookie(employee)
+        }
+
+    private fun examinationId(code: String): Long = checkNotNull(jdbc.queryForObject(
+        "SELECT e.id FROM examinations e JOIN patients p ON p.id = e.patient_id WHERE p.patient_code = ?",
+        Long::class.java, code,
+    ))
+
+    private fun changeCount(examinationId: Long): Long = checkNotNull(jdbc.queryForObject(
+        "SELECT count(*) FROM clinical_changes WHERE examination_id = ?", Long::class.java, examinationId,
+    ))
+
+    private fun editExamination(code: String, id: Long, revision: Int, changes: Map<String, Any?>, employee: Cookie?) =
+        mvc.patch("/api/admin/patients/{patientCode}/examinations/{examinationId}", code, id) {
+            if (employee != null) cookie(employee)
+            contentType = MediaType.APPLICATION_JSON
+            content = json.writeValueAsString(mapOf("revision" to revision, "changes" to changes))
         }
 
     private fun finishedImportId(jobId: UUID): Long {
@@ -630,11 +825,11 @@ class PatientImportJobTest : BaseIntegrationTest() {
         }
 
     private fun manualExamination(code: String, overrides: Map<String, Any?>, employee: Cookie?) =
-        mvc.post("/api/admin/patients") {
+        mvc.post("/api/admin/patients/{patientCode}/examinations", code) {
             if (employee != null) cookie(employee)
             contentType = MediaType.APPLICATION_JSON
             content = json.writeValueAsString(mapOf(
-                "patientCode" to code, "age" to 45, "gender" to 1, "region" to 2, "profession" to 3,
+                "age" to 45, "gender" to 1, "region" to 2, "profession" to 3,
                 "alcohol" to 3, "chronicLungDisease" to 0, "height" to 175, "weight" to BigDecimal("76.25"),
             ) + overrides)
         }

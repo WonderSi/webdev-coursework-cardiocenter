@@ -42,13 +42,13 @@ class CardioApplicationTests : BaseIntegrationTest() {
             assertEquals(200, login.statusCode())
             val accessCookie = login.headers().allValues("Set-Cookie")
                 .single { it.startsWith("access_token=") }.substringBefore(';')
-            val card = post("/api/admin/patients/cards", cookie = accessCookie)
-            assertEquals(201, card.statusCode())
+            val card = post("/api/admin/patients", cookie = accessCookie)
+            assertEquals(200, card.statusCode())
             val code = json.readTree(card.body()).path("patientCode").asText()
             assertTrue(code.startsWith("P-"))
 
-            val exam = post("/api/admin/patients", mapOf(
-                "patientCode" to code, "examinationDate" to "2026-03-01", "age" to 45, "gender" to 1,
+            val exam = post("/api/admin/patients/$code/examinations", mapOf(
+                "examinationDate" to "2026-03-01", "age" to 45, "gender" to 1,
                 "region" to 2, "profession" to 3, "alcohol" to 1, "chronicLungDisease" to 0,
                 "height" to 175, "weight" to 76,
             ), accessCookie)

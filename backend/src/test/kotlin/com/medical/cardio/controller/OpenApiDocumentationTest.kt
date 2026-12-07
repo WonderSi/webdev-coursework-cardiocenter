@@ -85,7 +85,7 @@ class OpenApiDocumentationTest {
                 assertEquals(protected, operation.path("security").any { it.has("cookieAuth") }, path)
             }
         }
-        assertEquals(22, operationCount)
+        assertEquals(25, operationCount)
         assertTrue(paths.path("/api/admin/dataset/schema").has("get"))
         assertTrue(paths.path("/api/admin/retrain").path("post")
             .path("requestBody").path("content").has("multipart/form-data"))
@@ -135,7 +135,7 @@ class OpenApiDocumentationTest {
         assertEquals("#/components/responses/ImportQueueFull", upload.at("/responses/429/\$ref").asText())
         assertEquals(importJobResponse, paths.path("/api/admin/upload/jobs/{id}").path("get")
             .at("/responses/200/content/application~1json/schema/\$ref").asText())
-        val manualExamination = paths.path("/api/admin/patients").path("post")
+        val manualExamination = paths.path("/api/admin/patients/{patientCode}/examinations").path("post")
         val cardList = paths.path("/api/admin/patients").path("get")
         assertEquals("#/components/schemas/PatientCardsPage",
             cardList.at("/responses/200/content/application~1json/schema/\$ref").asText())
@@ -146,13 +146,26 @@ class OpenApiDocumentationTest {
         assertEquals("date", cardFilters.getValue("observedFrom").path("format").asText())
         assertEquals("date", cardFilters.getValue("observedTo").path("format").asText())
         assertEquals("#/components/responses/Forbidden", cardList.at("/responses/403/\$ref").asText())
-        val createCard = paths.path("/api/admin/patients/cards").path("post")
+        val createCard = paths.path("/api/admin/patients").path("post")
+        assertFalse(paths.has("/api/admin/patients/cards"))
         assertFalse(createCard.has("requestBody"))
+        val cardDetails = paths.path("/api/admin/patients/{patientCode}").path("get")
+        assertEquals("#/components/schemas/PatientCardListItem",
+            cardDetails.at("/responses/200/content/application~1json/schema/\$ref").asText())
+        val examinationPath = paths.path("/api/admin/patients/{patientCode}/examinations/{examinationId}")
+        assertEquals("#/components/schemas/ExaminationHistoryItem",
+            examinationPath.path("get").at("/responses/200/content/application~1json/schema/\$ref").asText())
+        val editExamination = examinationPath.path("patch")
+        assertEquals("#/components/schemas/ExaminationEditRequest",
+            editExamination.at("/requestBody/content/application~1json/schema/\$ref").asText())
+        assertEquals("#/components/schemas/ExaminationHistoryItem",
+            editExamination.at("/responses/200/content/application~1json/schema/\$ref").asText())
+        assertEquals("#/components/responses/ExaminationRevisionConflict", editExamination.at("/responses/409/\$ref").asText())
         assertEquals("#/components/schemas/PatientCardResponse",
-            createCard.at("/responses/201/content/application~1json/schema/\$ref").asText())
+            createCard.at("/responses/200/content/application~1json/schema/\$ref").asText())
         assertEquals("#/components/responses/NotFound", manualExamination.at("/responses/404/\$ref").asText())
         val examinationSchema = document.at("/components/schemas/ManualExaminationRequest")
-        assertTrue(examinationSchema.path("required").any { it.asText() == "patientCode" })
+        assertFalse(examinationSchema.path("properties").has("patientCode"))
         assertEquals("date", examinationSchema.at("/properties/examinationDate/format").asText())
         assertEquals("date", examinationSchema.at("/properties/periodStart/format").asText())
         assertEquals("date", examinationSchema.at("/properties/periodEnd/format").asText())

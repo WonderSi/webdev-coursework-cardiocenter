@@ -2,6 +2,7 @@ package com.medical.cardio.exception
 
 import com.medical.cardio.dto.FieldErrorDetail
 import com.medical.cardio.service.ExaminationFieldException
+import com.medical.cardio.service.ExaminationRevisionConflictException
 import com.medical.cardio.service.upload.ImportFileException
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpHeaders
@@ -70,6 +71,13 @@ class GlobalExceptionHandler : ResponseEntityExceptionHandler() {
             HttpStatus.BAD_REQUEST, "urn:cardiocenter:problem:validation", "Ошибка валидации",
             "Исправьте отмеченные поля.", ApiProblem.VALIDATION_ERROR,
             listOf(FieldErrorDetail(exception.field, exception.message.orEmpty())),
+        )
+
+    @ExceptionHandler(ExaminationRevisionConflictException::class)
+    internal fun handleExaminationRevisionConflict(): ProblemDetail =
+        ApiProblem.create(
+            HttpStatus.CONFLICT, "urn:cardiocenter:problem:examination-revision", "Версия обследования изменилась",
+            "Загрузите актуальное обследование и повторите правку.", "EXAMINATION_REVISION_CONFLICT",
         )
 
     @ExceptionHandler(IllegalArgumentException::class)

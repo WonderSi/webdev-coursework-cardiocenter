@@ -11,6 +11,12 @@ import java.time.OffsetDateTime
 
 @Repository
 internal class PatientCardRepository(private val jdbc: JdbcTemplate) {
+    fun findByCode(patientCode: String): PatientCardListItem? =
+        jdbc.query(
+            "SELECT patient_code, created_at, import_id FROM patients WHERE patient_code = ?",
+            cardMapper, patientCode,
+        ).singleOrNull()
+
     fun findPage(
         page: Int,
         size: Int,
@@ -49,13 +55,7 @@ internal class PatientCardRepository(private val jdbc: JdbcTemplate) {
             ORDER BY p.id ${direction.name}
             LIMIT ? OFFSET ?
             """.trimIndent(),
-            RowMapper { row, _ ->
-                PatientCardListItem(
-                    patientCode = row.getString("patient_code"),
-                    createdAt = row.getObject("created_at", OffsetDateTime::class.java),
-                    importId = row.getObject("import_id", Long::class.javaObjectType),
-                )
-            },
+            cardMapper,
             *parameters, size, page.toLong() * size,
         )
         return PatientCardsPage(items, total, page, size)
@@ -89,6 +89,13 @@ internal class PatientCardRepository(private val jdbc: JdbcTemplate) {
     }
 
     private companion object {
+        val cardMapper = RowMapper { row, _ ->
+            PatientCardListItem(
+                patientCode = row.getString("patient_code"),
+                createdAt = row.getObject("created_at", OffsetDateTime::class.java),
+                importId = row.getObject("import_id", Long::class.javaObjectType),
+            )
+        }
         const val NEXT_PATIENT_ID_SQL = "nextval(pg_get_serial_sequence('patients', 'id'))"
         const val PATIENT_CODE_SQL = "'P-' || card.id"
     }

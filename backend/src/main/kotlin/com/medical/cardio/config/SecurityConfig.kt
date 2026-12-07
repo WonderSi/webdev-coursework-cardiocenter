@@ -70,7 +70,7 @@ class SecurityConfig(
 
         val config = CorsConfiguration().apply {
             this.allowedOrigins = allowedOrigins
-            allowedMethods = listOf("GET", "POST", "PUT", "DELETE", "OPTIONS")
+            allowedMethods = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
             allowedHeaders = listOf("*")
             exposedHeaders = listOf(HttpHeaders.RETRY_AFTER)
             allowCredentials = true
@@ -121,9 +121,14 @@ class SecurityConfig(
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.IMPORT_PATIENTS.name)
             auth.requestMatchers(HttpMethod.GET, "/api/admin/upload/template", "/api/admin/upload/jobs/*")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.IMPORT_PATIENTS.name)
-            auth.requestMatchers(HttpMethod.POST, "/api/admin/patients", "/api/admin/patients/cards")
+            auth.requestMatchers(HttpMethod.POST, "/api/admin/patients", "/api/admin/patients/*/examinations")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.EDIT_PATIENTS.name)
-            auth.requestMatchers(HttpMethod.GET, "/api/admin/patients", "/api/admin/patients/*/examinations")
+            auth.requestMatchers(HttpMethod.PATCH, "/api/admin/patients/*/examinations/*")
+                .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.EDIT_PATIENTS.name)
+            auth.requestMatchers(
+                HttpMethod.GET, "/api/admin/patients", "/api/admin/patients/*",
+                "/api/admin/patients/*/examinations", "/api/admin/patients/*/examinations/*",
+            )
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.VIEW_PATIENTS.name)
             auth.requestMatchers(HttpMethod.POST, "/api/admin/retrain")
                 .hasAnyAuthority("ROLE_SUPER_ADMIN", EmployeePermission.RETRAIN_MODELS.name)

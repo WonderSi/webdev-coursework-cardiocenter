@@ -1,5 +1,6 @@
 package com.medical.cardio.repository
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.medical.cardio.dto.ExaminationHistoryItem
 import com.medical.cardio.service.ExaminationFields
 import com.medical.cardio.service.ExaminationValues
@@ -13,7 +14,7 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 
 @Repository
-internal class ExaminationRepository(private val jdbc: JdbcTemplate) {
+internal class ExaminationRepository(private val jdbc: JdbcTemplate, private val json: ObjectMapper) {
     fun findHistory(patientCode: String, size: Int, offset: Long): List<ExaminationHistoryItem>? {
         val rows = jdbc.query(
             """
@@ -33,6 +34,58 @@ internal class ExaminationRepository(private val jdbc: JdbcTemplate) {
             size, offset, patientCode,
         )
         return if (rows.isEmpty()) null else rows.filterNotNull()
+    }
+
+    fun findByCardAndId(patientCode: String, examinationId: Long): ExaminationHistoryItem? =
+        jdbc.query(
+            """
+            SELECT e.*
+            FROM examinations e JOIN patients p ON p.id = e.patient_id
+            WHERE p.patient_code = ? AND e.id = ?
+            """.trimIndent(),
+            RowMapper { row, _ -> row.historyItem() },
+            patientCode, examinationId,
+        ).singleOrNull()
+
+    fun findForUpdate(patientCode: String, examinationId: Long): LockedExamination? =
+        jdbc.query(
+            """
+            SELECT e.*
+            FROM examinations e JOIN patients p ON p.id = e.patient_id
+            WHERE p.patient_code = ? AND e.id = ?
+            FOR UPDATE OF e
+            """.trimIndent(),
+            RowMapper { row, _ -> LockedExamination(row.getLong("patient_id"), checkNotNull(row.historyItem())) },
+            patientCode, examinationId,
+        ).singleOrNull()
+
+    fun updateIfChanged(examinationId: Long, changes: Map<String, Any?>): ExaminationHistoryItem? {
+        require(changes.isNotEmpty() && changes.keys.all(fields::contains))
+        val assignments = changes.keys.joinToString(", ") { "$it = ?" }
+        val differences = changes.keys.joinToString(" OR ") { "$it IS DISTINCT FROM ?" }
+        val values = changes.values.toList()
+        return jdbc.query(
+            """
+            UPDATE examinations
+            SET $assignments, revision = revision + 1
+            WHERE id = ? AND ($differences)
+            RETURNING *
+            """.trimIndent(),
+            RowMapper { row, _ -> row.historyItem() },
+            *(values + examinationId + values).toTypedArray(),
+        ).singleOrNull()
+    }
+
+    fun recordChange(patientId: Long, before: ExaminationHistoryItem, after: ExaminationHistoryItem, editor: String) {
+        val written = jdbc.update(
+            """
+            INSERT INTO clinical_changes (patient_id, examination_id, changed_by, before_values, after_values)
+            SELECT ?, ?, id, CAST(? AS jsonb), CAST(? AS jsonb)
+            FROM employees WHERE login = ?
+            """.trimIndent(),
+            patientId, before.id, json.writeValueAsString(before), json.writeValueAsString(after), editor,
+        )
+        check(written == 1) { "Could not record the examination change" }
     }
 
     fun insertManual(patientCode: String, login: String, values: ExaminationValues): Boolean =
@@ -111,3 +164,5 @@ internal class ExaminationRepository(private val jdbc: JdbcTemplate) {
         val placeholders = fields.joinToString(", ") { "?" }
     }
 }
+
+internal data class LockedExamination(val patientId: Long, val item: ExaminationHistoryItem)
